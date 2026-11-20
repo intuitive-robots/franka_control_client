@@ -1,0 +1,14 @@
+<div class="status">
+  <span class="badge state-{{ state }}">{{ state }}</span>
+  <span class="hint">{{ hint }}</span>
+</div>
+<div class="buttons">
+{%- for b in buttons %}
+  {%- if b.hold %}
+  <button type="button" class="{{ b.style }}" data-id="{{ b.id }}" data-key="{{ b.key }}" data-hold>{{ b.label }}</button>
+  {%- else %}
+  <button type="button" class="{{ b.style }}" data-id="{{ b.id }}" data-key="{{ b.key }}"
+          hx-post="cmd/{{ b.id }}" hx-swap="none"{% if b.confirm %} hx-confirm="{{ b.confirm }}"{% endif %}>{{ b.label }}</button>
+  {%- endif %}
+{%- endfor %}
+</div>

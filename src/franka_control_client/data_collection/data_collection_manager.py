@@ -6,7 +6,10 @@ from pathlib import Path
 from typing import Callable, Dict, Optional, List, Tuple
 
 
-from .utils import NonBlockingKeyPress, UIConsole, VoidEvent
+import contextlib
+import sys
+
+from .utils import NonBlockingKeyPress, VoidEvent, make_console
 from .wrapper import HardwareDataWrapper
 import pyzlc
 
@@ -80,7 +83,8 @@ class DataCollectionManager(abc.ABC):
         self.task = task
         self.fps = fps
         self.last_timestamp = None
-        self._ui_console = UIConsole()
+        self._ui_console = make_console()
+        self._ui = None  # webui ControlHub, see attach_ui()
         self._start_collecting_event = VoidEvent()
         self._stop_collecting_event = VoidEvent()
         self._input_sources: List[Callable[[], List[str]]] = []
@@ -154,12 +158,65 @@ class DataCollectionManager(abc.ABC):
         """
         self._input_sources.append(poll)
 
+    def _teleop_always_on(self) -> bool:
+        """WebXR teleop runs the whole session (the clutch gates it): restarted after homing and episodes."""
+        from ..control_pair.mq3_panda_control_pair import MQ3PandaControlPair
+
+        return isinstance(getattr(self, "control_pair", None), MQ3PandaControlPair)
+
+    def attach_ui(self, hub) -> None:
+        """Control from the web page (franka_control_client.webui.ControlHub)."""
+        self._ui = hub
+        self.register_input_source(hub.poll)
+        self._ui_push()
+
+    def _ui_episodes(self) -> Tuple[list, list]:
+        """(columns, rows newest first) for the page's episode table; see ControlHub.set_episodes."""
+        return [], []
+
+    def _ui_push(self) -> None:
+        if self._ui is None:
+            return
+        from ..webui import Button, Column
+
+        state = self._state_machine.state
+        control_pair = getattr(self, "control_pair", None)
+        teleop = control_pair is not None and control_pair.is_running
+        gripper = []
+        if control_pair is not None and hasattr(control_pair, "open_gripper"):
+            gripper = [Button("open", "o", "Open gripper"), Button("close", "p", "Close gripper")]
+        quit_ = Button("quit", "q", "Quit", confirm="Quit the data collection?")
+        hint = ""
+        if state == DataCollectionState.WAITING:
+            name = "teleop" if teleop else "idle"
+            buttons = [Button("start", "n", "Start episode", style="primary")]
+            if control_pair is not None and not self._teleop_always_on():
+                buttons.append(Button("teleop", "t", "Teleop off" if teleop else "Teleop on"))
+            if control_pair is not None:
+                buttons.append(Button("home", "r", "Home", confirm="Move the arm home?"))
+            buttons += [*gripper, quit_]
+            hint = "teleop running, not recording" if teleop and not self._teleop_always_on() else ""
+        elif state == DataCollectionState.COLLECTING:
+            name = "collecting"
+            buttons = [Button("save", "s", "Save", style="primary"), Button("discard", "d", "Discard", style="danger"),
+                       *gripper, quit_]
+        else:
+            name, buttons = state.value, []
+        columns, rows = self._ui_episodes()
+        if any(r.get("pending") for r in rows):
+            hint = (hint + "; " if hint else "") + "the kept episode is written when the next one starts"
+        self._ui.set_state(name, hint, buttons)
+        self._ui.set_episodes([Column(f, label) for f, label in columns], rows)
+
     def run(self) -> None:
         self._on_state_enter(self._state_machine.state)
+        if self._teleop_always_on():
+            self._set_teleop(True)
         try:
-            with NonBlockingKeyPress() as kp:
+            tty = sys.stdin.isatty()
+            with NonBlockingKeyPress() if tty else contextlib.nullcontext() as kp:
                 while self._state_machine.state != DataCollectionState.EXITING:
-                    key = kp.get_data()
+                    key = kp.get_data() if kp is not None else None
                     if key:
                         self._handle_keypress(key)
                     for poll in self._input_sources:
@@ -175,6 +232,8 @@ class DataCollectionManager(abc.ABC):
                         == DataCollectionState.STOPPED
                     ):
                         self._reset_to_waiting()
+                        if self._teleop_always_on():
+                            self._set_teleop(True)
                     # time.sleep(0.001)
         finally:
             # stop a teleop loop left on (q / Ctrl-C), its non-daemon thread would keep the process alive
@@ -203,8 +262,10 @@ class DataCollectionManager(abc.ABC):
             if self._state_machine.state == DataCollectionState.WAITING:
                 self._set_teleop(False)
             self._state_machine.trigger(DataCollectionEvent.RESET)
+            if self._teleop_always_on() and self._state_machine.state == DataCollectionState.WAITING:
+                self._set_teleop(True)
         elif key == "t":
-            if self._state_machine.state == DataCollectionState.WAITING:
+            if self._state_machine.state == DataCollectionState.WAITING and not self._teleop_always_on():
                 control_pair = getattr(self, "control_pair", None)
                 self._set_teleop(not (control_pair is not None and control_pair.is_running))
         elif key == "o":
@@ -215,6 +276,7 @@ class DataCollectionManager(abc.ABC):
             control_pair = getattr(self, "control_pair", None)
             if control_pair is not None and hasattr(control_pair, "close_gripper"):
                 control_pair.close_gripper()
+        self._ui_push()
 
     def _delete_last_episode(self) -> None:
         """Delete the episode saved last, if nothing was started since.
@@ -261,6 +323,7 @@ class DataCollectionManager(abc.ABC):
             self._ui_console.update_hint("Collecting stopped. Resetting...")
         elif state == DataCollectionState.EXITING:
             self._ui_console.update_hint("Exiting data collection")
+        self._ui_push()
 
     @abc.abstractmethod
     def _collect_step(self) -> None:

@@ -44,6 +44,7 @@ from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from ..control_pair.control_pair import ControlPair
 from .data_collection_manager import DataCollectionManager, DataCollectionState
 from .irl_wrapper import IRL_HardwareDataWrapper, ImageDataWrapper
+from ..webui.episodes import lerobot_episodes
 
 QUAT = ["qx", "qy", "qz", "qw"]
 # the Robotiq state sometimes reports 0.0 before the first real reading; padded with the last value
@@ -162,6 +163,7 @@ class IRLLeRobotDataCollection(DataCollectionManager):
         self._overruns = 0
         self._has_unsaved = False  # 's' pressed, written on the next 'n' or on quit
         self._closed = False
+        self._saved_rows = lerobot_episodes(self.dataset.root)  # for the web page
 
     # -- dataset ---------------------------------------------------------------------------------
 
@@ -223,10 +225,24 @@ class IRLLeRobotDataCollection(DataCollectionManager):
             return
         self._has_unsaved = False
         t0 = time.perf_counter()
+        frames = self.dataset.episode_buffer["size"]
         self.dataset.save_episode()
+        self._saved_rows.append({"episode": self.dataset.meta.total_episodes - 1, "frames": frames,
+                                 "duration_s": round(frames / self.fps, 1)})
         self._ui_console.log(
             f"Episode {self.dataset.meta.total_episodes - 1} written ({time.perf_counter() - t0:.2f} s)."
         )
+
+    def _ui_episodes(self):
+        from ..webui import Button
+
+        rows = [dict(r) for r in reversed(self._saved_rows)]
+        if self._has_unsaved:
+            frames = self.dataset.episode_buffer["size"]
+            rows.insert(0, {"episode": "kept", "frames": frames, "duration_s": round(frames / self.fps, 1),
+                            "pending": True, "action": Button("drop", "x", "Drop", style="danger",
+                                                              confirm="Drop the kept episode?")})
+        return [("episode", "#"), ("frames", "frames"), ("duration_s", "s")], rows
 
     # -- recording ---------------------------------------------------------------------------------
 

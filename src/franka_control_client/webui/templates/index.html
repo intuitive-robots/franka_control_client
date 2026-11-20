@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<link rel="stylesheet" href="static/style.css">
+<script src="static/htmx.min.js"></script>
+<script src="static/sse.js"></script>
+<script src="static/panel.js" defer></script>
+</head>
+<body class="offline" hx-ext="sse" sse-connect="events">
+<header>
+  <h1>{{ title }}</h1>
+  <span id="link" title="connection to the robot process"></span>
+</header>
+<main>
+  <section id="state" sse-swap="state">{{ state | safe }}</section>
+  <section id="episodes" sse-swap="episodes">{{ episodes | safe }}</section>
+</main>
+</body>
+</html>

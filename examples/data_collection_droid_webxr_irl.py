@@ -7,6 +7,8 @@ from typing import List
 
 import pyzlc
 
+from franka_control_client.webui import add_ui_args, start_from_args
+
 from franka_control_client.core.zlc_heartbeat import patch_pyzlc_heartbeat
 
 from franka_control_client.camera.camera import CameraDevice
@@ -77,6 +79,7 @@ def parse_args() -> argparse.Namespace:
     rec.add_argument("--encoder-threads", type=int, help="Threads per camera encoder (default: codec default)")
     rec.add_argument("--raw", action="store_true",
                      help="Old format instead: per-episode .pt files + PNGs in <data-dir>/<task>, convert later")
+    add_ui_args(parser)
     return parser.parse_args()
 
 
@@ -150,5 +153,8 @@ if __name__ == "__main__":
     data_collection_manager.register_input_source(WebXRButtons(leader.server).poll)
     pyzlc.info("WebXR: A = start episode, B = save, X = delete running/last episode, Y = home robot")
     control_pair.control_reset()
+    hub = start_from_args(args, f"data collection · {task}")
+    if hub is not None:
+        data_collection_manager.attach_ui(hub)
     data_collection_manager.run()
     pyzlc.shutdown()

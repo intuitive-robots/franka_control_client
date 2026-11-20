@@ -296,6 +296,21 @@ class IRLDataCollection(DataCollectionManager):
         self._last_saved_dir = self.record_dir
         self._ui_console.log(f"Episode saved: {self.record_dir.name}")
 
+    def _ui_episodes(self):
+        from ..webui import Button
+
+        recording = self._state_machine.state == DataCollectionState.COLLECTING
+        dirs = sorted((p for p in self.data_dir.iterdir() if p.is_dir()), reverse=True)
+        rows = []
+        for p in dirs[:200]:
+            if recording and p == self.record_dir:
+                continue
+            row = {"episode": p.name}
+            if self._last_saved_dir is not None and p == Path(self._last_saved_dir):
+                row["action"] = Button("delete", "x", "Delete", style="danger", confirm=f"Delete {p.name}?")
+            rows.append(row)
+        return [("episode", "episode")], rows
+
     def _discard_collecting(self) -> None:
         self._stop_collecting()
         # Make sure all pending camera writes are finished before cleanup.

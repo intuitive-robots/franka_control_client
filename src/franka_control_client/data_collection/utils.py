@@ -47,6 +47,25 @@ class UIConsole:
             sys.stdout.flush()
 
 
+class PlainConsole:
+    """UIConsole without the rewritten hint line, for logs (process-compose): log lines only."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def update_hint(self, message: str):
+        pass
+
+    def log(self, message: str):
+        with self._lock:
+            sys.stdout.write(f"{message.strip(chr(10))}\n")
+            sys.stdout.flush()
+
+
+def make_console():
+    return UIConsole() if sys.stdout.isatty() else PlainConsole()
+
+
 class NonBlockingKeyPress(object):
     """
     Non-blocking single key reader for a terminal in cbreak mode (adapted from

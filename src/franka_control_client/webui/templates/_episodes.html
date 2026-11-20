@@ -1,0 +1,18 @@
+<h2>Episodes <span class="count">{{ rows | rejectattr("pending") | list | length }}</span></h2>
+{%- if rows %}
+<div class="table">
+<table>
+  <thead><tr>{% for c in columns %}<th>{{ c.label }}</th>{% endfor %}<th></th></tr></thead>
+  <tbody>
+  {%- for r in rows %}
+    <tr class="{% if r.pending %}pending{% endif %} {{ r.outcome | default('') }}">
+      {%- for c in columns %}<td>{{ r[c.field] | fmt }}</td>{% endfor %}
+      <td>{% if r.action %}<button type="button" class="small {{ r.action.style }}" hx-post="cmd/{{ r.action.id }}" hx-swap="none"{% if r.action.confirm %} hx-confirm="{{ r.action.confirm }}"{% endif %}>{{ r.action.label }}</button>{% endif %}</td>
+    </tr>
+  {%- endfor %}
+  </tbody>
+</table>
+</div>
+{%- else %}
+<p class="empty">No episodes yet.</p>
+{%- endif %}

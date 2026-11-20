@@ -27,6 +27,8 @@ omegaconf = "*"
 rerun-sdk = "==0.43.2"
 tqdm = "*"
 pytest = ">=8.3.5"
+starlette = ">=1.10.0, <2"
+uvicorn = ">=0.54.0, <0.55"
 
 [tasks]
 policy-inference = "python examples/policy_inference_droid_lerobot_cartesian.py"

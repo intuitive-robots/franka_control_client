@@ -8,7 +8,7 @@ The relative transform happens on the batch before normalization, and the action
 computed on the relative chunks. At inference, add the observed EE position back to the predicted chunk
 (franka_control_client.policy.ee_r6d.from_chunk_relative); the checkpoint's ee_r6d.json records this.
 
-    pixi run train-act --dataset ../../recordings/lerobot/insert_pcie_8_ee_r6d --output outputs/act_pcie
+    pixi run train-act --dataset /data/datasets/lerobot/pcie8_real_v0_ee_r6d --output outputs/act_pcie
 
 Several --dataset (same features, plus observation.intervention in rollout data) train together; the last
 N episodes of the last one are held out. In datasets with observation.intervention

@@ -1,5 +1,5 @@
-"""ControlHub: what the web page shows (state, buttons, episodes) and the presses it sends back, shared between
-the robot loop thread and the web server thread. Presses come out of poll() as the app's own key strings, so
+"""ControlHub: what the web page shows (state, buttons, episodes, optional stats) and the presses it sends back, shared between
+the robot loop thread and the web server thread, and the notes typed on the page. Presses come out of poll() as the app's own key strings, so
 the app handles them like keyboard or Quest input."""
 from __future__ import annotations
 
@@ -28,6 +28,14 @@ class Column:
     label: str
 
 
+@dataclass(frozen=True)
+class Stat:
+    label: str
+    value: str
+    note: str = ""                   # smaller text under the value
+    style: str = ""                  # "ok", "warn" or "danger"
+
+
 class ControlHub:
     def __init__(self, title: str) -> None:
         self.title = title
@@ -37,8 +45,12 @@ class ControlHub:
         self._state: tuple = ("starting", "", ())
         self._episodes: tuple = ((), ())
         self._row_buttons: tuple[Button, ...] = ()
+        self._stats: tuple = ("", ())
+        self._notes: Optional[dict[str, str]] = None   # {"run", "episode"} after enable_notes()
         self.state_version = 0
         self.episodes_version = 0
+        self.stats_version = 0
+        self.notes_version = 0                          # bumped by the app only, so typing is not re-rendered
 
     # ------------------------------------------------------------------------------- app side
     def set_state(self, state: str, hint: str, buttons: Sequence[Button]) -> None:
@@ -56,6 +68,34 @@ class ControlHub:
                 self._episodes = new
                 self._row_buttons = tuple(r["action"] for r in rows if r.get("action") is not None)
                 self.episodes_version += 1
+
+    def set_stats(self, title: str, items: Sequence[Stat]) -> None:
+        """A titled grid of values (e.g. a learner's state); no items hides it."""
+        new = (title, tuple(items))
+        with self._lock:
+            if new != self._stats:
+                self._stats = new
+                self.stats_version += 1
+
+    def enable_notes(self) -> None:
+        """Show a run note and an episode note (the running / stopped episode's) on the page."""
+        with self._lock:
+            if self._notes is None:
+                self._notes = {"run": "", "episode": ""}
+                self.notes_version += 1
+
+    def run_note(self) -> str:
+        with self._lock:
+            return self._notes["run"] if self._notes else ""
+
+    def take_episode_note(self) -> str:
+        """The episode note; clears the page's field for the next episode."""
+        with self._lock:
+            if not self._notes or not self._notes["episode"]:
+                return ""
+            note, self._notes["episode"] = self._notes["episode"], ""
+            self.notes_version += 1
+            return note
 
     def poll(self) -> list[str]:
         keys = []
@@ -102,6 +142,17 @@ class ControlHub:
             with self._lock:
                 self._held.pop(b.key, None)
 
+    def set_note(self, name: str, text: str) -> bool:
+        with self._lock:
+            if self._notes is None or name not in self._notes:
+                return False
+            self._notes[name] = text
+            return True
+
+    def notes(self) -> tuple[int, Optional[dict[str, str]]]:
+        with self._lock:
+            return self.notes_version, None if self._notes is None else dict(self._notes)
+
     def state(self) -> tuple[int, str, str, tuple[Button, ...]]:
         with self._lock:
             return (self.state_version, *self._state)
@@ -109,3 +160,7 @@ class ControlHub:
     def episodes(self) -> tuple[int, tuple[Column, ...], tuple[dict, ...]]:
         with self._lock:
             return (self.episodes_version, *self._episodes)
+
+    def stats(self) -> tuple[int, str, tuple[Stat, ...]]:
+        with self._lock:
+            return (self.stats_version, *self._stats)

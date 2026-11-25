@@ -9,7 +9,7 @@ observation.ee_pose and observation.force_torque are dropped. The actions stay a
 chunk-relative positions are applied at training time (train_act_ee_r6d.py), since they depend on the chunk start.
 
     pixi run python dataset_utils/convert_ee_r6d.py \
-        ../../recordings/lerobot/insert_pcie_8 ../../recordings/lerobot/insert_pcie_8_ee_r6d
+        /data/datasets/lerobot/pcie8_real_v0_raw /data/datasets/lerobot/pcie8_real_v0_ee_r6d
 
 --interventions-only (rollout recordings with observation.intervention, droid_rollout/recorder.py): every
 operator segment becomes an episode, preceded by the --history frames before the takeover (intervention 0
@@ -18,7 +18,7 @@ intervention 1 carry operator actions; the trainer samples just those. Episodes 
 dropped. The videos stay whole; each episode's from_timestamp points at its first kept frame.
 
     pixi run python dataset_utils/convert_ee_r6d.py --interventions-only --history 14 \
-        ../../recordings/rollouts/ode_pcie8_v1 ../../recordings/lerobot/insert_pcie_8_v1_dagger_iv_ee_r6d
+        /data/evals/robot/ode_pcie8_real_v1__2026-11-19 /data/datasets/lerobot/pcie8_real_v1_dagger_interv_ee_r6d
 """
 
 import argparse

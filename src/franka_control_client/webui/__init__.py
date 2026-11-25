@@ -1,7 +1,7 @@
 """Web control page for the robot apps (rollouts, data collection), see server.py."""
-from franka_control_client.webui.hub import Button, Column, ControlHub
+from franka_control_client.webui.hub import Button, Column, ControlHub, Stat
 
-__all__ = ["Button", "Column", "ControlHub", "add_ui_args", "start_from_args"]
+__all__ = ["Button", "Column", "ControlHub", "Stat", "add_ui_args", "start_from_args"]
 
 
 def add_ui_args(parser) -> None:

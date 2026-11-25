@@ -1,0 +1,9 @@
+{%- if items %}
+<h2>{{ title }}</h2>
+<div class="stats">
+{%- for s in items %}
+  <div class="stat {{ s.style }}"><div class="label">{{ s.label }}</div><div class="value">{{ s.value }}</div>
+  {%- if s.note %}<div class="note">{{ s.note }}</div>{% endif %}</div>
+{%- endfor %}
+</div>
+{%- endif %}

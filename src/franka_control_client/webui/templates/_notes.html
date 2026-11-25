@@ -1,0 +1,7 @@
+{%- if notes is not none %}
+<h2>Notes</h2>
+<label class="note-field"><span>Run <small>written with every episode of this session</small></span>
+<textarea name="text" rows="2" hx-post="note/run" hx-trigger="input changed delay:300ms, change" hx-swap="none">{{ notes.run }}</textarea></label>
+<label class="note-field"><span>Episode <small>the running / stopped episode's, written when it is logged</small></span>
+<input type="text" name="text" value="{{ notes.episode }}" hx-post="note/episode" hx-trigger="input changed delay:300ms, change" hx-swap="none"></label>
+{%- endif %}

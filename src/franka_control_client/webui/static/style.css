@@ -39,8 +39,28 @@ button.small { padding: 4px 10px; min-width: 0; font-size: 13px; }
 .table { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td.col-note { white-space: normal; min-width: 12em; }
 th { color: var(--muted); font-weight: 500; }
 tr.pending td { background: color-mix(in srgb, var(--warn) 14%, transparent); }
 tr.discarded td { color: var(--muted); text-decoration: line-through; }
 tr.discarded td:last-child { text-decoration: none; }
+tr.success td.col-outcome { color: var(--ok); font-weight: 600; }
+tr.failure td.col-outcome { color: var(--danger); font-weight: 600; }
 .empty { color: var(--muted); margin: 0; }
+
+#stats:not(:has(.stats)) { display: none; }
+.stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.stat { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.stat .label { color: var(--muted); font-size: 12px; }
+.stat .value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.stat .note { color: var(--muted); font-size: 12px; }
+.stat.ok .value { color: var(--ok); }
+.stat.warn .value { color: var(--warn); }
+.stat.danger .value { color: var(--danger); }
+
+#notes:not(:has(textarea)) { display: none; }
+body.offline #notes { opacity: .45; pointer-events: none; }
+.note-field { display: grid; gap: 4px; margin-top: 8px; }
+.note-field small { color: var(--muted); font-size: 12px; margin-left: 6px; }
+.note-field textarea, .note-field input { font: inherit; width: 100%; padding: 6px 8px; border: 1px solid var(--line);
+         border-radius: 6px; background: var(--bg); color: var(--fg); resize: vertical; }

@@ -1,9 +1,11 @@
 """The control page: Starlette + htmx (SSE extension), served by uvicorn in a daemon thread.
 
     GET  /               page
-    GET  /events         SSE: "state" (badge, hint, buttons) and "episodes" (table) as HTML fragments
+    GET  /events         SSE: "state" (badge, hint, buttons), "stats" (value grid), "episodes" (table) and "notes"
+                         (the note fields, when the app changes them) as HTML fragments
     POST /cmd/<id>       press a button shown on the page (409 if it is not shown right now)
     POST /hold/<id>      heartbeat while a hold button is pressed; POST /release/<id> ends it
+    POST /note/<name>    the "run" or "episode" note (form field "text"); 409 before enable_notes()
 """
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import asyncio
 import threading
 import time
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import jinja2
 import uvicorn
@@ -44,9 +47,19 @@ def render_state(hub: ControlHub) -> str:
     return _env.get_template("_state.html").render(state=state, hint=hint, buttons=buttons)
 
 
+def render_stats(hub: ControlHub) -> str:
+    _, title, items = hub.stats()
+    return _env.get_template("_stats.html").render(title=title, items=items)
+
+
 def render_episodes(hub: ControlHub) -> str:
     _, columns, rows = hub.episodes()
     return _env.get_template("_episodes.html").render(columns=columns, rows=rows)
+
+
+def render_notes(hub: ControlHub) -> str:
+    _, notes = hub.notes()
+    return _env.get_template("_notes.html").render(notes=notes)
 
 
 def _sse(event: str, html: str) -> str:
@@ -57,7 +70,8 @@ def _sse(event: str, html: str) -> str:
 def make_app(hub: ControlHub) -> Starlette:
     async def index(request: Request) -> HTMLResponse:
         return HTMLResponse(_env.get_template("index.html").render(
-            title=hub.title, state=render_state(hub), episodes=render_episodes(hub)))
+            title=hub.title, state=render_state(hub), stats=render_stats(hub), episodes=render_episodes(hub),
+            notes=render_notes(hub)))
 
     async def cmd(request: Request) -> Response:
         return Response(status_code=204 if hub.press(request.path_params["id"]) else 409)
@@ -69,14 +83,26 @@ def make_app(hub: ControlHub) -> Starlette:
         hub.release(request.path_params["id"])
         return Response(status_code=204)
 
+    async def note(request: Request) -> Response:
+        text = parse_qs((await request.body()).decode(), keep_blank_values=True).get("text", [""])[0]
+        return Response(status_code=204 if hub.set_note(request.path_params["name"], text) else 409)
+
     async def events(request: Request) -> StreamingResponse:
         async def stream():
-            sv = ev = None
+            sv = ev = tv = nv = None
             last = time.monotonic()
             while True:
                 if hub.state_version != sv:
                     sv = hub.state_version
                     yield _sse("state", render_state(hub))
+                    last = time.monotonic()
+                if hub.stats_version != tv:
+                    tv = hub.stats_version
+                    yield _sse("stats", render_stats(hub))
+                    last = time.monotonic()
+                if hub.notes_version != nv:
+                    nv = hub.notes_version
+                    yield _sse("notes", render_notes(hub))
                     last = time.monotonic()
                 if hub.episodes_version != ev:
                     ev = hub.episodes_version
@@ -96,6 +122,7 @@ def make_app(hub: ControlHub) -> Starlette:
         Route("/cmd/{id}", cmd, methods=["POST"]),
         Route("/hold/{id}", hold, methods=["POST"]),
         Route("/release/{id}", release, methods=["POST"]),
+        Route("/note/{name}", note, methods=["POST"]),
         Mount("/static", StaticFiles(directory=HERE / "static"), name="static"),
     ])
 

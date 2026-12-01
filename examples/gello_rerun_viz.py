@@ -92,8 +92,24 @@ def blueprint(
     )
     scene = rrb.Spatial3DView(
         origin="/",
-        contents=["/franka_arm/**", "/gello_arm/**", "/ee/**", "/policy/**", "- /policy/images/**"],
-        name="Franka (solid) / GELLO (transparent) / EE target / policy field",
+        contents=["/franka_arm/**", "/gello_arm/**", "/ee/**", "/policy/**", "- /policy/images/**", "/residual/**"],
+        name="Franka (solid) / GELLO (transparent) / EE target / policy field / residual",
+    )
+    # code/ode_policy residual policies (droid_rollout/viz/residual.py): per step on the scrolling window, the
+    # learner's per-episode metrics over the whole run
+    residual = rrb.Grid(
+        rrb.TimeSeriesView(origin="/residual/offset_mm", name="residual offset command - base [mm]",
+                           time_ranges=scroll),
+        rrb.TimeSeriesView(origin="/residual", contents=["/residual/offset_rot_deg", "/residual/offset_gripper"],
+                           name="residual rotation [deg] / gripper", time_ranges=scroll),
+        rrb.TimeSeriesView(origin="/residual/action", name="residual actor output", time_ranges=scroll),
+        rrb.TimeSeriesView(origin="/residual/step", name="residual step", time_ranges=scroll),
+        rrb.TimeSeriesView(origin="/rl", contents=["/rl/rollout/**", "/rl/episode/**"], name="RL episodes"),
+        rrb.TimeSeriesView(origin="/rl/train", name="RL updates"),
+        rrb.TimeSeriesView(origin="/rl/buffer", name="replay buffer"),
+        rrb.StateTimelineView(origin="/rollout/control", name="control", time_ranges=scroll),
+        grid_columns=2,
+        name="Residual RL",
     )
     if policy_images:
         # the frames the ODE policy computed its last chunk from (droid_rollout --viz-field), box = encoder crop
@@ -111,6 +127,7 @@ def blueprint(
                 grid("position", "deg", [gripper]),
                 grid("tracking_error", "deg"),
                 cartesian,
+                residual,
                 active_tab=2 if cartesian_first else 0,
             ),
             column_shares=[2, 3],

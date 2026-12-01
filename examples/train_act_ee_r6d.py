@@ -10,10 +10,15 @@ computed on the relative chunks. At inference, add the observed EE position back
 
     pixi run train-act --dataset /data/datasets/lerobot/pcie8_real_v0_ee_r6d --output outputs/act_pcie
 
-Several --dataset (same features, plus observation.intervention in rollout data) train together; the last
-N episodes of the last one are held out. In datasets with observation.intervention
+Several --dataset train together on the features they all have (a camera dropped from one dataset is not
+used); the last N episodes of the last one are held out. In datasets with observation.intervention
 (convert_ee_r6d.py --interventions-only) only the operator's rows are sampled; chunks running past an
 episode end are padded and masked as usual.
+
+--force-history H (datasets with observation.wrench, the wrist wrench as the FR3's O_F_ext_hat_K) gives ACT the
+last H wrench samples, each minus the episode's first one, flattened as observation.environment_state (ACT's
+extra encoder token); padded with the oldest sample at an episode start, as the rollout does. 0 (default): the
+wrench is not used. --force-noise adds the robot's measured noise (franka_control_client.policy.wrench_noise).
 """
 
 import argparse
@@ -26,7 +31,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-from lerobot.configs.types import FeatureType
+from lerobot.configs.types import FeatureType, NormalizationMode, PolicyFeature
 from lerobot.datasets.compute_stats import aggregate_stats
 from lerobot.datasets.lerobot_dataset import LeRobotDataset, LeRobotDatasetMetadata
 from lerobot.datasets.transforms import ImageTransforms, ImageTransformsConfig
@@ -35,10 +40,38 @@ from lerobot.policies.act.configuration_act import ACTConfig
 from lerobot.policies.act.modeling_act import ACTPolicy
 from lerobot.policies.act.processor_act import make_act_pre_post_processors
 
+from franka_control_client.policy import wrench_noise
 from franka_control_client.policy.ee_r6d import POS, from_chunk_relative, to_chunk_relative
 
 log = logging.getLogger("train_act")
 IV = "observation.intervention"
+WRENCH = "observation.wrench"
+ENV = "observation.environment_state"
+
+
+def episode_wrench0(roots: list[Path]) -> dict[tuple[str, int], np.ndarray]:
+    """(dataset name, episode) -> the episode's first wrench sample."""
+    out = {}
+    for root in roots:
+        df = pd.concat(pd.read_parquet(f, columns=["episode_index", "frame_index", WRENCH])
+                       for f in sorted((root / "data").rglob("*.parquet")))
+        for e, g in df.groupby("episode_index"):
+            out[(root.name, int(e))] = np.asarray(g.sort_values("frame_index")[WRENCH].iloc[0], np.float32)
+    return out
+
+
+def force_stats(sources: list[tuple[Path, list[int]]], w0: dict, history: int) -> dict[str, np.ndarray]:
+    """Normalization stats of observation.environment_state: the per-axis stats of the baseline-subtracted
+    wrench over all frames, tiled over the history."""
+    w = []
+    for root, episodes in sources:
+        df = pd.concat(pd.read_parquet(f, columns=["episode_index", WRENCH]) for f in sorted((root / "data").rglob("*.parquet")))
+        df = df[df["episode_index"].isin(episodes)]
+        for e, g in df.groupby("episode_index"):
+            w.append(np.stack(g[WRENCH].values) - w0[(root.name, int(e))])
+    w = np.concatenate(w)
+    return {"mean": np.tile(w.mean(0), history), "std": np.tile(w.std(0), history),
+            "min": np.tile(w.min(0), history), "max": np.tile(w.max(0), history), "count": np.array([len(w)])}
 
 
 def relative_action_stats(sources: list[tuple[Path, list[int]]], chunk: int) -> dict[str, np.ndarray]:
@@ -70,12 +103,15 @@ def relative_action_stats(sources: list[tuple[Path, list[int]]], chunk: int) -> 
     }
 
 
-def make_dataset(root: Path, episodes: list[int], chunk: int, fps: int, augment: bool) -> LeRobotDataset:
+def make_dataset(root: Path, episodes: list[int], chunk: int, fps: int, augment: bool, history: int = 0) -> LeRobotDataset:
+    delta = {"action": [i / fps for i in range(chunk)]}
+    if history:
+        delta[WRENCH] = [(i - history + 1) / fps for i in range(history)]
     return LeRobotDataset(
         root.name,
         root=root,
         episodes=episodes,
-        delta_timestamps={"action": [i / fps for i in range(chunk)]},
+        delta_timestamps=delta,
         image_transforms=ImageTransforms(ImageTransformsConfig(enable=True)) if augment else None,
     )
 
@@ -84,8 +120,10 @@ class Sampled(torch.utils.data.Dataset):
     """The anchor rows of a LeRobotDataset (operator rows if it has observation.intervention), keys limited
     to `keys` so that datasets with and without the flag collate together."""
 
-    def __init__(self, ds: LeRobotDataset, keys: set[str]):
+    def __init__(self, ds: LeRobotDataset, keys: set[str], w0: dict | None = None, history: int = 0,
+                 noise: bool = False):
         self.ds, self.keys = ds, keys
+        self.w0, self.history, self.noise, self.fps = w0, history, noise, ds.meta.fps
         if IV in ds.meta.features:
             flag = np.asarray(ds.hf_dataset.with_format(None)[IV]).reshape(-1)
             self.rows = np.flatnonzero(flag > 0.5)
@@ -97,6 +135,13 @@ class Sampled(torch.utils.data.Dataset):
 
     def __getitem__(self, i: int) -> dict:
         item = self.ds[int(self.rows[i])]
+        if self.history:
+            w = item[WRENCH].numpy() - self.w0[(self.ds.repo_id, int(item["episode_index"]))]
+            if self.noise:
+                rng = np.random.default_rng()
+                t = np.maximum(int(item["frame_index"]) + np.arange(1 - self.history, 1), 0) / self.fps
+                w = wrench_noise.add(w, t, wrench_noise.drift_rate(rng), rng)
+            item[ENV] = torch.from_numpy(w.reshape(-1).astype(np.float32))
         return {k: v for k, v in item.items() if k in self.keys}
 
 
@@ -162,6 +207,9 @@ def main() -> None:
     p.add_argument("--save-every", type=int, default=10_000)
     p.add_argument("--wandb", type=str, default=None, help="wandb project (off if unset)")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--force-history", type=int, default=0,
+                   help="wrench samples given to ACT (observation.wrench, minus the episode's first); 0: not used")
+    p.add_argument("--force-noise", action="store_true", help="add the robot's measured wrench noise in training")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S", force=True)
@@ -174,17 +222,25 @@ def main() -> None:
 
     metas = [LeRobotDatasetMetadata(r.name, root=r) for r in roots]
     meta = metas[-1]
-    common = {k: v for k, v in meta.features.items() if k != IV}
+    common = {k: v for k, v in meta.features.items() if k != IV and all(k in m.features for m in metas)}
     for r, m in zip(roots, metas):
         assert m.fps == meta.fps, f"{r}: fps {m.fps} != {meta.fps}"
-        missing = [k for k, v in common.items() if k not in m.features or m.features[k]["shape"] != v["shape"]]
-        assert not missing, f"{r}: features {missing} differ from {root}"
+        differ = [k for k, v in common.items() if m.features[k]["shape"] != v["shape"]]
+        assert not differ, f"{r}: features {differ} differ from {root}"
+    dropped = sorted({k for m in metas for k in m.features} - set(common) - {IV})
+    if dropped:
+        log.info("not in every dataset, not used: %s", dropped)
     all_eps = list(range(meta.total_episodes))
     train_eps, val_eps = all_eps[: -args.val_episodes or None], all_eps[len(all_eps) - args.val_episodes :]
     sources = [(r, list(range(m.total_episodes))) for r, m in zip(roots[:-1], metas[:-1])] + [(root, train_eps)]
     log.info("%d train / %d val episodes, fps %d", sum(len(e) for _, e in sources), len(val_eps), meta.fps)
 
-    features = dataset_to_policy_features(common)
+    H = args.force_history
+    if H:
+        assert WRENCH in common, f"--force-history needs {WRENCH} in every dataset"
+    features = dataset_to_policy_features({k: v for k, v in common.items() if k != WRENCH})
+    if H:
+        features[ENV] = PolicyFeature(type=FeatureType.ENV, shape=(6 * H,))
     cfg = ACTConfig(
         input_features={k: f for k, f in features.items() if f.type is not FeatureType.ACTION},
         output_features={k: f for k, f in features.items() if f.type is FeatureType.ACTION},
@@ -195,23 +251,31 @@ def main() -> None:
         optimizer_lr_backbone=args.lr,
         device=device,
     )
+    if H:
+        cfg.normalization_mapping = {**cfg.normalization_mapping, "ENV": NormalizationMode.MEAN_STD}
 
     stats = aggregate_stats([{k: {s: np.asarray(v) for s, v in d.items()} for k, d in m.stats.items() if k in common}
                              for m in metas])
     stats["action"] = relative_action_stats(sources, args.chunk_size)
+    stats.pop(WRENCH, None)
+    w0 = episode_wrench0(roots) if H else None
+    if H:
+        stats[ENV] = force_stats(sources, w0, H)
     log.info("relative action mean %s\n std %s", stats["action"]["mean"].round(4), stats["action"]["std"].round(4))
 
     policy = ACTPolicy(cfg).to(device)
     preprocessor, postprocessor = make_act_pre_post_processors(cfg, dataset_stats=stats)
     log.info("policy params: %.1fM", sum(p.numel() for p in policy.parameters()) / 1e6)
 
-    keys = set(common) | {"action_is_pad", "task"}
-    parts = [Sampled(make_dataset(r, e, args.chunk_size, meta.fps, augment=not args.no_augment), keys)
+    keys = (set(common) - {WRENCH}) | {"action_is_pad", "task"} | ({ENV} if H else set())
+    parts = [Sampled(make_dataset(r, e, args.chunk_size, meta.fps, augment=not args.no_augment, history=H), keys,
+                     w0, H, args.force_noise)
              for r, e in sources]
     for (r, _), d in zip(sources, parts):
         log.info("%s: %d samples", r.name, len(d))
     train_ds = torch.utils.data.ConcatDataset(parts)
-    val_ds = Sampled(make_dataset(root, val_eps, args.chunk_size, meta.fps, augment=False), keys)
+    val_ds = Sampled(make_dataset(root, val_eps, args.chunk_size, meta.fps, augment=False, history=H), keys, w0, H,
+                     args.force_noise)
     loader = torch.utils.data.DataLoader(
         train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.workers, pin_memory=True,
         drop_last=True, persistent_workers=True, prefetch_factor=4,
@@ -232,6 +296,10 @@ def main() -> None:
         "state": "observation.state = [x, y, z, r6d(6), gripper], absolute",
         "action": "action = [x, y, z, r6d(6), gripper]; xyz relative to observation.state xyz at chunk start",
         "r6d": "first two rotation-matrix columns, [R00, R10, R20, R01, R11, R21]",
+        **({"force_history": H, "force_noise": args.force_noise,
+            "force": f"{ENV} = (wrench[t-{H - 1}..t] - wrench[episode start]).flatten(), the wrench as the FR3's "
+                     "O_F_ext_hat_K (base frame, about the TCP); oldest sample repeated at an episode start"}
+           if H else {}),
         "dataset": str(root),
         "datasets": [str(r) for r in roots],
         "train_episodes": train_eps,

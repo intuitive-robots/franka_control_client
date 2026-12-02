@@ -40,6 +40,7 @@ LOG = logging.getLogger("inference_gui")
 
 OUTCOMES = ("success", "partial", "failure", "unlabeled")
 POLICY_CONNECT_TIMEOUT_S = 5.0
+TACTILE_STALE_S = 0.5  # a tactile frame older than this stops the rollout (sensor stalled / unplugged)
 STREAM_ANCHOR_MODES = ("persistent-setpoint", "measured-pose")
 
 
@@ -271,6 +272,7 @@ class InferenceSession:
             "stop": lambda p: self.stop_episode("stopped by user"),
             "estop": lambda p: self.software_estop(),
             "home": lambda p: self.go_home(),
+            "gripper": lambda p: self.gripper(bool(p.get("close"))),
             "set_home_current": lambda p: self.set_home_to_current(),
             "save": lambda p: self.save_episode(
                 p.get("name", ""), p.get("description", ""), p.get("outcome", "unlabeled")
@@ -308,6 +310,8 @@ class InferenceSession:
                 self.cfg.save(self.config_path)
             if changed:
                 self.log(f"Settings updated: {', '.join(sorted(changed))}")
+            if connected:
+                self.hw.gripper_settings.update_from(self.cfg)
             policy_fields = {"policy_host", "policy_port", "request_timeout_s", "control_pair"}
             if connected and changed & {"control_pair", "control_hz"}:
                 self._build_control_pair()
@@ -536,17 +540,9 @@ class InferenceSession:
         self.recorder.add_command(t, kind, values.tolist())
 
     def _gripper_command_value(self, raw: float) -> float:
-        """The gripper command as the policy expressed it (the pair's 0/1).
-        Robotiq: the position itself; Franka hand: width / max_width, the inverse
-        of how PolicyPandaControlPair scales it."""
-        hw = self.hw
-        if hw is None:
-            return raw
-        state = hw.gripper.current_state or {}
-        if "position" in state:
-            return raw
-        max_width = float(state.get("max_width", 0.0) or 0.0)
-        return raw / max_width if max_width > 0 else raw
+        """The gripper command as the policy expressed it (the pair's 0/1, 1 = closed).
+        The command tap already reports closedness for both Robotiq and Franka Hand."""
+        return raw
 
     # ========================================================= LeRobot dataset
     def _dataset_fps(self) -> float:
@@ -579,7 +575,12 @@ class InferenceSession:
         for cam in cfg.cameras:
             frame = resize_frame(hw.cameras[cam.name].get_image(), size)
             shapes[cam.policy_key] = tuple(frame.shape)
-        features = build_features(cfg.control_pair, shapes, cfg.dataset_use_videos, cfg.dataset_force_torque)
+        tactile_shapes = (
+            {tc.policy_key: tuple(hw.tactile[tc.name].shape) for tc in cfg.tactile if tc.name in hw.tactile}
+            if cfg.dataset_tactile else {}
+        )
+        features = build_features(cfg.control_pair, shapes, cfg.dataset_use_videos, cfg.dataset_force_torque,
+                                  tactile_shapes)
         from .lerobot_export import mem_available_bytes
 
         rate = sum(int(np.prod(sh)) for sh in shapes.values()) * self._dataset_fps()
@@ -623,6 +624,10 @@ class InferenceSession:
                 frame: Dict[str, Any] = {"observation.state": state}
                 if cfg.dataset_force_torque:
                     frame["observation.force_torque"] = ft
+                if cfg.dataset_tactile and cfg.tactile:
+                    tac = self._read_tactile(hw)
+                    for tc in cfg.tactile:
+                        frame[tc.policy_key] = tac[tc.name]
                 for cam in cfg.cameras:
                     img = resize_frame(hw.cameras[cam.name].get_image(), size)
                     # A read-only view of the received message is immutable: keep it, no copy.
@@ -711,6 +716,14 @@ class InferenceSession:
                 "sim": cfg.sim,
                 "policy_server": {"host": cfg.policy_host, "port": cfg.policy_port, "health": self.health},
                 "cameras": [c.__dict__ for c in cfg.cameras],
+                "tactile": {
+                    tc.name: {
+                        "port": tc.port, "policy_key": tc.policy_key, "send_to_policy": tc.send_to_policy,
+                        "shape": list(self.hw.tactile[tc.name].shape) if tc.name in self.hw.tactile else None,
+                        "sensor_hz": round(float(self.hw.tactile[tc.name].rate_hz), 2) if tc.name in self.hw.tactile else None,
+                    }
+                    for tc in cfg.tactile
+                },
                 "config": cfg.to_dict(),
             }
             self.recorder.start(batch_dir, index, cfg.record_images and bool(cfg.cameras), self.policy_fps, context)
@@ -784,7 +797,7 @@ class InferenceSession:
         if client._sock is not None:
             client._sock.settimeout(cfg.timeout)
         t0 = time.time()
-        obs, _, _ = self._build_observation(self.hw)
+        obs, _, _, _ = self._build_observation(self.hw)
         obs.update({"frame_index": 0, "timestamp": t0})
         client.request({"type": "observe", "observation": obs})
         self.telemetry.count("observations")
@@ -805,7 +818,7 @@ class InferenceSession:
                     break
                 if hw is None or hw.arm.current_state is None:
                     continue
-                obs, _, _ = self._build_observation(hw)
+                obs, _, _, _ = self._build_observation(hw)
                 obs.update({"frame_index": k, "timestamp": time.time()})
                 try:
                     client.request({"type": "observe", "observation": obs})
@@ -870,7 +883,7 @@ class InferenceSession:
                     break
 
                 t_obs = time.time()
-                obs, frames, obs_state = self._build_observation(hw)
+                obs, frames, obs_state, tactile = self._build_observation(hw)
                 t_send = time.time()
                 response = client.infer(obs)
                 t_recv = time.time()
@@ -967,6 +980,7 @@ class InferenceSession:
                     rows.shape[0],
                     frames,
                     response.get("diagnostics"),
+                    tactile,
                 )
 
                 if query_every_step:
@@ -988,7 +1002,23 @@ class InferenceSession:
         # A stop requested from outside (user / e-stop) names its own reason.
         self._finish_episode(episode_id, reason or self._stop_reason or "stopped by user")
 
-    def _build_observation(self, hw: Hardware) -> Tuple[Dict[str, Any], Dict[str, np.ndarray], np.ndarray]:
+    def _read_tactile(self, hw: Hardware) -> Dict[str, np.ndarray]:
+        """Latest frame of every tactile sensor (raw counts, float32); raises if one is stale."""
+        out: Dict[str, np.ndarray] = {}
+        for name, sensor in hw.tactile.items():
+            frame = sensor.get_frame()
+            if frame is None:
+                raise RuntimeError(f"No frame from tactile sensor {name}.")
+            age = time.perf_counter() - frame["t_recv"]
+            if age > TACTILE_STALE_S:
+                raise RuntimeError(f"Tactile sensor {name} stalled ({age:.1f} s without a frame"
+                                   + (f", {sensor.last_error}" if sensor.last_error else "") + ").")
+            out[name] = frame["image"]
+        return out
+
+    def _build_observation(
+        self, hw: Hardware
+    ) -> Tuple[Dict[str, Any], Dict[str, np.ndarray], np.ndarray, Dict[str, np.ndarray]]:
         cfg = self.cfg
         state = hw.arm.current_state
         if state is None:
@@ -1021,7 +1051,11 @@ class InferenceSession:
             frames[cam.name] = frame
             if cam.send_to_policy:
                 obs[cam.policy_key] = np.ascontiguousarray(frame)
-        return obs, frames, obs_state
+        tactile = self._read_tactile(hw)
+        for tc in cfg.tactile:
+            if tc.send_to_policy and tc.name in tactile:
+                obs[tc.policy_key] = tactile[tc.name]  # [rows, cols] float32 raw counts
+        return obs, frames, obs_state, tactile
 
     def _measured_vector(self, hw: Hardware, action_space: str) -> np.ndarray:
         state = hw.arm.current_state
@@ -1080,6 +1114,7 @@ class InferenceSession:
         n_exec: int,
         frames: Dict[str, np.ndarray],
         diagnostics: Optional[Dict[str, Any]] = None,
+        tactile: Optional[Dict[str, np.ndarray]] = None,
     ) -> None:
         tel = self.telemetry
         tel.infer_rate.tick(t_recv)
@@ -1111,6 +1146,7 @@ class InferenceSession:
                 "action_exec": exec_rows,
                 "skipped_rows": skipped,
                 "diagnostics": diagnostics or {},
+                "tactile": tactile or {},
             }
         )
         if self.cfg.record_images:
@@ -1306,12 +1342,33 @@ class InferenceSession:
         self.log(f"Home pose set to the current pose [{', '.join(f'{q:.3f}' for q in home)}].")
         return {"home_q": list(cfg.home_q)}
 
+    def gripper(self, close: bool) -> None:
+        """Open / close button. Not during a rollout (the policy owns the gripper then)."""
+        with self._lock:
+            self._require(SessionState.IDLE, SessionState.REVIEW)
+            hw = self.hw
+            if hw is None:
+                raise ActionError("Not connected.")
+        hw.send_gripper(1.0 if close else 0.0)
+        self.log(f"Gripper {'closing' if close else 'opening'}.")
+
+    def _keep_gripper(self, fn: Callable[[], Any]) -> Any:
+        """Run fn with every gripper command dropped: the gripper keeps its state."""
+        hw = self.hw
+        if hw is None:
+            return fn()
+        hw.gripper_settings.hold = True
+        try:
+            return fn()
+        finally:
+            hw.gripper_settings.hold = False
+
     def _home_worker(self, back_to: SessionState) -> None:
         try:
             home = tuple(float(q) for q in self.cfg.home_q)
             self.pair.home_position = home
             self.log(f"Moving to home pose [{', '.join(f'{q:.3f}' for q in home)}]...")
-            self.pair.go_home()
+            self._keep_gripper(self.pair.go_home)  # Home moves the arm only
             self.log("Home pose reached.")
         except Exception as exc:
             self.log(f"Homing failed: {exc}", "error")
@@ -1380,12 +1437,48 @@ class InferenceSession:
             },
             "robot": self.latest_robot,
             "cameras": [c.name for c in self.cfg.cameras] if self.hw is not None else [],
+            "tactile": self.tactile_status(),
             "telemetry": self.telemetry.snapshot(since),
             "logs": logs,
         }
 
     def episodes(self) -> List[Dict[str, Any]]:
         return read_batch_index(self.batch_dir)
+
+    def tactile_status(self) -> Dict[str, Any]:
+        hw = self.hw
+        out: Dict[str, Any] = {}
+        if hw is None:
+            return out
+        keys = {tc.name: (tc.policy_key, tc.send_to_policy) for tc in self.cfg.tactile}
+        for name, sensor in hw.tactile.items():
+            frame = sensor.get_frame()
+            age = None if frame is None else time.perf_counter() - frame["t_recv"]
+            key, send = keys.get(name, (None, False))
+            out[name] = {
+                "hz": round(float(sensor.rate_hz), 1),
+                "age_s": None if age is None else round(age, 3),
+                "max": None if frame is None else float(np.max(frame["image"])),
+                "mean": None if frame is None else float(np.mean(frame["image"])),
+                "shape": list(sensor.shape),
+                "error": sensor.last_error,
+                "stale": age is None or age > TACTILE_STALE_S,
+                "policy_key": key if send else None,
+            }
+        return out
+
+    def tactile_frame(self, name: str, vmax: float = 4095.0, scale: int = 16) -> Optional[np.ndarray]:
+        """Heatmap of the latest tactile frame (RGB uint8), for the dashboard."""
+        hw = self.hw
+        if hw is None or name not in hw.tactile:
+            return None
+        sensor = hw.tactile[name]
+        frame = sensor.get_frame()
+        if frame is None:
+            return None
+        import cv2
+
+        return cv2.cvtColor(sensor.colorize(frame["image"], vmax=vmax, scale=scale), cv2.COLOR_BGR2RGB)
 
     def camera_frame(self, name: str) -> Optional[np.ndarray]:
         hw = self.hw

@@ -1,11 +1,38 @@
-from simpub import init_xr_node_manager, MetaQuest3
+from simpub import MetaQuest3
+from simpub.core import simpub_server
 from scipy.spatial.transform import Rotation as R
 from typing import List, Optional, TypedDict
+import inspect
 import numpy as np
+import pyzlc
 import threading
 
 from ..core.remote_device import RemoteDevice
 from ..franka_robot.panda_arm import RemotePandaArm
+
+
+def init_xr_node_manager(node_name: str, node_ip: str) -> pyzlc.LanComNode:
+    """simpub's init_xr_node_manager passes ``sub_group=True`` to pyzlc.init, but
+    pyzlc >= 2.2.3 renamed it to ``default_group`` (inverted). Support both."""
+    group_name = simpub_server.ZLC_GROUP_NAME
+    node = pyzlc.LanComNode.get(group_name)
+    if node is not None:
+        return node
+    params = inspect.signature(pyzlc.init).parameters
+    extra = {"sub_group": True} if "sub_group" in params else {"default_group": False}
+    pyzlc.init(
+        node_name,
+        node_ip,
+        group="239.255.10.10",
+        group_port=7720,
+        group_name=group_name,
+        **extra,
+    )
+    return pyzlc.LanComNode.get_instance(group_name)
+
+
+# simpub's own servers (e.g. XRTrajectory) call this internally too
+simpub_server.init_xr_node_manager = init_xr_node_manager
 
 
 class MQ3ControlSignal(TypedDict):

@@ -18,8 +18,9 @@ import numpy as np
 
 from ..camera.camera import CameraDevice
 from ..franka_robot.panda_arm import ControlMode, RemotePandaArm
-from ..franka_robot.panda_gripper import RemotePandaGripper
+from ..franka_robot.panda_gripper import RemotePandaGripper, width_to_closedness
 from ..robotiq_gripper.robotiq_gripper import RemoteRobotiqGripper
+from ..gripper_override import GripperSettings, install_gripper_override
 from .config import SessionConfig
 
 LOG = logging.getLogger(__name__)
@@ -94,6 +95,8 @@ class Hardware:
     cameras: Dict[str, Any] = field(default_factory=dict)
     sim: bool = False
     _threads: List[Any] = field(default_factory=list)
+    tactile: Dict[str, Any] = field(default_factory=dict)  # name -> TactileSensor (reader running)
+    gripper_settings: GripperSettings = field(default_factory=GripperSettings)  # speed / force of every command
 
     def install_command_tap(self, tap: CommandTap) -> None:
         """Report every command the controller publishes, without touching the
@@ -120,7 +123,8 @@ class Hardware:
 
             def send_grasp(position, speed=0.1, force=0.1, blocking=False):
                 grasp(position=position, speed=speed, force=force, blocking=blocking)
-                tap(time.time(), "gripper", [float(position)])
+                if not self.gripper_settings.hold:  # a held (dropped) command is not reported
+                    tap(time.time(), "gripper", [float(position)])
 
             gripper.send_grasp_command = send_grasp  # type: ignore[method-assign]
         else:
@@ -128,9 +132,19 @@ class Hardware:
 
             def send_grip(width, speed=0.01):
                 grip(width=width, speed=speed)
-                tap(time.time(), "gripper", [float(width)])
+                if self.gripper_settings.hold:  # dropped, not sent
+                    return
+                # reported as closedness (0 open, 1 closed), like the Robotiq position
+                tap(time.time(), "gripper", [width_to_closedness(float(width), gripper.max_width)])
 
             gripper.send_gripper_command = send_grip  # type: ignore[method-assign]
+
+    def send_gripper(self, closedness: float) -> None:
+        """Closedness command for either gripper: 0 = open, 1 = closed (non-blocking)."""
+        if isinstance(self.gripper, RemoteRobotiqGripper):
+            self.gripper.send_grasp_command(position=float(closedness), blocking=False)
+        else:
+            self.gripper.send_closedness(float(closedness))
 
     def set_idle(self) -> None:
         try:
@@ -141,6 +155,9 @@ class Hardware:
     def close(self) -> None:
         for t in self._threads:
             t.stop()
+        from ..tactile.rig import stop_tactile
+
+        stop_tactile(self.tactile)
 
 
 def gripper_closedness(gripper: GripperT) -> Optional[float]:
@@ -154,7 +171,7 @@ def gripper_closedness(gripper: GripperT) -> Optional[float]:
         max_width = float(state.get("max_width", 0.0) or 0.0)
         if max_width <= 0.0:
             return None
-        return float(np.clip(1.0 - float(state["width"]) / max_width, 0.0, 1.0))
+        return width_to_closedness(float(state["width"]), max_width)
     return None
 
 
@@ -173,7 +190,7 @@ def build_real_hardware(cfg: SessionConfig, log: Callable[[str], None]) -> Hardw
     cameras: Dict[str, Any] = {}
     for cam in cfg.cameras:
         log(f"Waiting for camera '{cam.name}'...")
-        cameras[cam.name] = CameraDevice(cam.name, preview=False)
+        cameras[cam.name] = CameraDevice(cam.name, preview=False, bgr=cam.bgr)
     log("Robot hardware connected.")
     return Hardware(arm=arm, gripper=gripper, cameras=cameras)
 
@@ -397,4 +414,15 @@ def build_sim_hardware(cfg: SessionConfig, log: Callable[[str], None]) -> Hardwa
 
 
 def build_hardware(cfg: SessionConfig, log: Callable[[str], None]) -> Hardware:
-    return build_sim_hardware(cfg, log) if cfg.sim else build_real_hardware(cfg, log)
+    from ..tactile.rig import open_tactile, stop_tactile
+
+    tactile = open_tactile(cfg.tactile, cfg.tactile_manifest, cfg.sim, log)  # first: fails fast
+    try:
+        hw = build_sim_hardware(cfg, log) if cfg.sim else build_real_hardware(cfg, log)
+    except Exception:
+        stop_tactile(tactile)
+        raise
+    hw.tactile = tactile
+    hw.gripper_settings = GripperSettings.from_config(cfg)
+    install_gripper_override(hw.gripper, hw.gripper_settings)  # before the command tap wraps it
+    return hw

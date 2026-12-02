@@ -8,7 +8,7 @@ import numpy as np
 from ..camera.camera import CameraDevice
 from ..core.latest_msg_subscriber import LatestMsgSubscriber
 from ..franka_robot.panda_arm import RemotePandaArm
-from ..franka_robot.panda_gripper import RemotePandaGripper
+from ..franka_robot.panda_gripper import RemotePandaGripper, width_to_closedness
 from ..robotiq_gripper.robotiq_gripper import RemoteRobotiqGripper
 from ..gello.gello import RemoteGello
 from ..vr.meta_quest3 import MQ3Controller
@@ -134,12 +134,12 @@ class PandaGripperDataWrapper(IRL_HardwareDataWrapper):
         state = self.gripper.current_state
         if state is None:
             raise ValueError("No gripper state data received from the robot.")
-        # data = np.array(
-        #     [
-        #         state["width"]
-        #     ],
-        #     dtype=np.float32,
-        # )
+        # Robotiq-compatible keys: position = closedness (0 open, 1 closed), no current
+        state = dict(state)
+        state["position"] = width_to_closedness(float(state["width"]), float(state.get("max_width", 0.0) or 0.0))
+        state["current"] = 0.0
+        commanded = self.gripper.commanded_closedness
+        state["commanded_position"] = float("nan") if commanded is None else commanded
         return state
 
     def discard(self) -> None:

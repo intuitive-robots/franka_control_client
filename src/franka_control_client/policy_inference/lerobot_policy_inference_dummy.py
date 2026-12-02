@@ -19,6 +19,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from .policy_inference_manager import PolicyInferenceManager
+from ..franka_robot.panda_gripper import width_to_closedness
 from .irl_wrapper import (
     IRL_HardwareDataWrapper,
     ImageDataWrapper,
@@ -421,8 +422,10 @@ class LeRobotPolicyInference(PolicyInferenceManager):
         grip_state = self.gripper_wrapper.capture_step()
         gripper_val = None
         if isinstance(grip_state, dict):
-            if "width" in grip_state:
-                gripper_val = float(grip_state["width"])
+            if "width" in grip_state:  # Franka Hand -> closedness (0 open, 1 closed), like Robotiq
+                gripper_val = width_to_closedness(
+                    float(grip_state["width"]), float(grip_state.get("max_width", 0.0) or 0.0)
+                )
             elif "position" in grip_state:
                 gripper_val = float(grip_state["position"])
             elif "gripper" in grip_state:

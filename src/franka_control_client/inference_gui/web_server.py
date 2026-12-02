@@ -8,6 +8,7 @@ POST /api/action/<name>     connect | disconnect | reconnect_policy | start | st
                             estop | home | save | discard | clear_error
 GET  /api/episodes          saved rollouts of the current batch
 GET  /api/camera/<name>     latest frame as JPEG (?w=<max width>)
+GET  /api/tactile/<name>    latest tactile heatmap as PNG (?vmax=<count shown hottest>)
 """
 
 from __future__ import annotations
@@ -97,6 +98,8 @@ def make_handler(session: InferenceSession):
                     self._send_json(session.cfg.to_dict())
                 elif url.path == "/api/episodes":
                     self._send_json({"batch_dir": str(session.batch_dir.resolve()), "episodes": session.episodes()})
+                elif url.path.startswith("/api/tactile/"):
+                    self._tactile(url.path[len("/api/tactile/"):], query)
                 elif url.path.startswith("/api/camera/"):
                     self._camera(url.path[len("/api/camera/"):], query)
                 else:
@@ -122,6 +125,22 @@ def make_handler(session: InferenceSession):
             if not ok:
                 raise RuntimeError("JPEG encoding failed")
             self._send_bytes(buf.tobytes(), "image/jpeg")
+
+        def _tactile(self, name: str, query: Dict[str, Any]) -> None:
+            import cv2
+
+            try:
+                vmax = max(float(query.get("vmax", ["4095"])[0]), 1.0)
+            except (TypeError, ValueError):
+                vmax = 4095.0
+            frame = session.tactile_frame(name, vmax=vmax)
+            if frame is None:
+                self._send_json({"error": f"tactile sensor {name!r} not available"}, HTTPStatus.NOT_FOUND)
+                return
+            ok, buf = cv2.imencode(".png", cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+            if not ok:
+                raise RuntimeError("PNG encoding failed")
+            self._send_bytes(buf.tobytes(), "image/png")
 
         # ----------------------------------------------------------- POST
         def do_POST(self) -> None:  # noqa: N802

@@ -443,6 +443,28 @@ def test_home_pose_from_gui(sim_session):
     assert np.allclose(home, target, atol=1e-3) and s.cfg.home_q == home
 
 
+def test_gripper_buttons_and_home_keeps_gripper(sim_session):
+    s = sim_session
+    s.connect()
+    _wait(s, SessionState.IDLE)
+    s.do("gripper", {"close": True})
+    end = time.time() + 3.0
+    while s.hw.gripper.current_state["position"] < 0.99 and time.time() < end:
+        time.sleep(0.05)
+    assert s.hw.gripper.current_state["position"] > 0.99
+    s.go_home()  # Home moves the arm only: the gripper stays closed
+    _wait(s, SessionState.BUSY, timeout=2.0)
+    _wait(s, SessionState.IDLE)
+    time.sleep(0.3)
+    assert s.hw.gripper.current_state["position"] > 0.99
+    assert not s.hw.gripper_settings.hold
+    s.do("gripper", {"close": False})
+    end = time.time() + 3.0
+    while s.hw.gripper.current_state["position"] > 0.01 and time.time() < end:
+        time.sleep(0.05)
+    assert s.hw.gripper.current_state["position"] < 0.01
+
+
 def test_env_frequency_streams_observations(tmp_path):
     import socket
 
@@ -513,3 +535,63 @@ def test_lerobot_keeps_real_duration_with_slow_sampler(sim_session):
     expected = meta["stats"]["duration_s"] * 10
     assert abs(meta["lerobot"]["frames"] - expected) <= 4, (meta["lerobot"], expected)
     assert meta["lerobot"]["duplicated_frames"] > 10
+
+
+def test_tactile_observations_record_and_dataset(tmp_path):
+    pytest.importorskip("lerobot")
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    from franka_control_client.inference_gui.config import TactileConfig
+
+    seen = []
+
+    class RecordingPolicy(DummyPolicy):
+        def infer(self, observation):
+            seen.append({k: np.asarray(v).shape for k, v in observation.items() if k.startswith("observation.tactile")})
+            return super().infer(observation)
+
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = PolicyServer(RecordingPolicy(action_space="joint", latency_s=0.01), "127.0.0.1", port)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    time.sleep(0.2)
+    with pytest.raises(ValueError):
+        SessionConfig.from_dict({"tactile": [{"name": "tactile_left"}]})  # real robot: needs a port
+    cfg = SessionConfig(
+        sim=True, control_hz=50, policy_port=port, save_root=str(tmp_path), batch_name="batch", task="test",
+        tactile=[TactileConfig("tactile_left"), TactileConfig("tactile_right", send_to_policy=False)],
+        save_lerobot=True, dataset_fps=10,
+    )
+    assert SessionConfig.from_dict(cfg.to_dict()).tactile[1].send_to_policy is False
+    s = InferenceSession(cfg)
+    try:
+        s.connect()
+        _wait(s, SessionState.IDLE)
+        st = s.status(0, 0)["tactile"]
+        assert st["tactile_left"]["policy_key"] == "observation.tactile_left"
+        assert st["tactile_right"]["policy_key"] is None and st["tactile_right"]["shape"] == [29, 6]
+        assert s.tactile_frame("tactile_left").shape == (29 * 16, 6 * 16, 3)
+        s.start_episode()
+        _wait(s, SessionState.RUNNING)
+        time.sleep(1.5)
+        s.stop_episode("stopped by user")
+        folder = s.save_episode("", "success", "success", wait=True)["folder"]
+    finally:
+        s.shutdown()
+        server.shutdown()
+
+    assert seen and all(o == {"observation.tactile_left": (29, 6)} for o in seen)
+    arrays = np.load(f"{folder}/episode.npz")
+    n_infer = len(arrays["policy/t_obs"])
+    assert arrays["policy/tactile/tactile_left"].shape == (n_infer, 29, 6)
+    assert arrays["policy/tactile/tactile_right"].shape == (n_infer, 29, 6)
+    meta = json.load(open(f"{folder}/meta.json"))
+    assert meta["tactile"]["tactile_right"]["send_to_policy"] is False
+    ds = LeRobotDataset("local/x", root=f"{folder}/lerobot")
+    item = ds[0]
+    assert tuple(item["observation.tactile_left"].shape) == (29, 6)
+    assert tuple(item["observation.tactile_right"].shape) == (29, 6)
+    assert "observation.tactile_left" not in ds.meta.camera_keys

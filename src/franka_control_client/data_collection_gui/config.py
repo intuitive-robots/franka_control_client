@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..gripper_override import validate_gripper_settings
+
 # gello        GELLO leader arm -> Panda (joint teleop), data_collection_droid_irl.py
 # vr           Meta Quest 3 controller -> Panda (Cartesian teleop), data_collection_droid_vr_irl.py
 # kinesthetic  hand guiding (HumanControl), demo_collection_droid_irl.py
@@ -16,6 +18,11 @@ from typing import Any, Dict, List, Optional, Tuple
 # keyboard     browser keys -> Cartesian impedance (arrows: xy, q/e: z), for planar pushing (push-T)
 MODES = ("gello", "vr", "kinesthetic", "teach_replay", "keyboard")
 ARM_GAINS = ("stiff", "compliant")
+# robotiq  Robotiq 2F gripper (all modes)
+# panda    Franka Hand: VR (MQ3FrankaHandControlPair) and keyboard only; the GELLO and
+#          hand-guiding pairs drive a Robotiq
+GRIPPER_TYPES = ("robotiq", "panda")
+FRANKA_HAND_MODES = ("vr", "keyboard")
 STATE_SPACES = ("auto", "joint", "cartesian")
 ACTION_SOURCES = ("auto", "leader", "next_state")
 
@@ -27,7 +34,8 @@ DEFAULT_HOME_Q = (0.0, 0.0, 0.0, -2.15, 0.0, 2.15, 0.0)
 CONNECTION_FIELDS = {
     "sim", "node_name", "node_ip", "group_name", "group_port", "robot_name",
     "robot_node_name",
-    "gello_name", "mq3_name", "mq3_ip", "cameras", "mode", "gello_gains",
+    "gello_name", "mq3_name", "mq3_ip", "cameras", "mode", "gello_gains", "gripper_type",
+    "tactile", "tactile_manifest",
 }
 
 
@@ -35,9 +43,21 @@ CONNECTION_FIELDS = {
 class CameraConfig:
     name: str  # pyzlc camera topic, e.g. "zed_right"
     hz: float = 25.0  # recording rate; 0 = every robot sample
+    bgr: bool = False  # the publisher sends BGR in rgb_data (OAK / camera_depthai): swap to RGB
 
     def __post_init__(self) -> None:
         self.hz = float(self.hz)
+        if not isinstance(self.bgr, bool):
+            self.bgr = str(self.bgr).lower() in ("1", "true", "yes", "on")
+
+
+@dataclass
+class TactileConfig:
+    name: str  # data key, e.g. "tactile_left" -> Tactile/tactile_left.pt, observation.tactile_left
+    port: str = ""  # serial port, preferably /dev/serial/by-id/... (ignored in simulation)
+
+    def __post_init__(self) -> None:
+        self.name, self.port = str(self.name).strip(), str(self.port).strip()
 
 
 @dataclass
@@ -50,10 +70,18 @@ class CollectionConfig:
     group_port: int = 7730
     robot_name: str = "FrankaPanda"  # topic / service prefix: <robot_name>/franka_arm_state
     robot_node_name: str = ""  # pyzlc node of the franka proxy; empty -> robot_name
+    gripper_type: str = "robotiq"  # robotiq | panda (Franka Hand)
+    # every gripper command (any mode) uses these; live-updated while connected (not recording)
+    gripper_speed: float = 0.7  # Robotiq, 0..1
+    gripper_force: float = 0.3  # Robotiq, 0..1
+    hand_speed: float = 0.1  # Franka Hand, m/s
     gello_name: str = "gello"
     mq3_name: str = "IRL-MQ3-2"
     mq3_ip: str = "192.168.0.117"
     cameras: List[CameraConfig] = field(default_factory=list)
+    # OpenTac tactile fingers, sampled with every robot sample (see tactile/opentac_sensor.py)
+    tactile: List[TactileConfig] = field(default_factory=list)
+    tactile_manifest: str = ""  # manifest.json / design .zip; empty -> the board's cached manifest
 
     # ---- collection ----------------------------------------------------------
     mode: str = "gello"
@@ -75,6 +103,7 @@ class CollectionConfig:
     lerobot_image_height: int = 256
     lerobot_use_videos: bool = True
     lerobot_force_torque: bool = True
+    lerobot_tactile: bool = True  # observation.<tactile name> [rows, cols] float32, raw counts
     robot_type: str = "franka_panda"
 
     # ---- teach & replay ------------------------------------------------------
@@ -99,6 +128,11 @@ class CollectionConfig:
     def validate(self) -> None:
         if self.mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}")
+        if self.gripper_type not in GRIPPER_TYPES:
+            raise ValueError(f"gripper_type must be one of {GRIPPER_TYPES}")
+        validate_gripper_settings(self.gripper_speed, self.gripper_force, self.hand_speed)
+        if self.gripper_type == "panda" and self.mode not in FRANKA_HAND_MODES:
+            raise ValueError(f"the Franka Hand is supported in the {' / '.join(FRANKA_HAND_MODES)} modes only")
         if self.gello_gains not in ARM_GAINS or self.replay_gains not in ARM_GAINS:
             raise ValueError(f"gains must be one of {ARM_GAINS}")
         if self.lerobot_state_space not in STATE_SPACES:
@@ -124,6 +158,13 @@ class CollectionConfig:
         names = [c.name for c in self.cameras]
         if len(names) != len(set(names)) or any(not n.strip() for n in names):
             raise ValueError("camera names must be unique and non-empty")
+        tac = [t.name for t in self.tactile]
+        if len(tac) != len(set(tac)) or any(not n.isidentifier() for n in tac):
+            raise ValueError("tactile names must be unique identifiers (letters, digits, _), e.g. tactile_left")
+        if set(tac) & set(names):
+            raise ValueError("a tactile sensor and a camera cannot share a name")
+        if not self.sim and any(not t.port for t in self.tactile):
+            raise ValueError("every tactile sensor needs a serial port")
         for cam in self.cameras:
             if not 0.0 <= cam.hz <= 200.0:
                 raise ValueError(f"camera {cam.name}: hz must be within [0, 200]")
@@ -179,6 +220,9 @@ class CollectionConfig:
                 continue
             if key == "cameras":
                 value = [c if isinstance(c, CameraConfig) else CameraConfig(**c) for c in value]
+            elif key == "tactile":
+                value = [t if isinstance(t, TactileConfig) else TactileConfig(t["name"], t.get("port", ""))
+                         for t in value]
             kwargs[key] = value
         cfg = cls(**kwargs)
         cfg._coerce_types()

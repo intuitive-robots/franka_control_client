@@ -50,6 +50,7 @@ ARRAY_SCHEMA = {
     "policy/action_raw": "action chunk as returned by the policy, NaN-padded [M,T,D]",
     "policy/action_exec": "rows queued to the control pair after slicing/resampling, NaN-padded [M,T',D]",
     "policy/skipped_rows": "stale rows dropped from the chunk (async mode) [M]",
+    "policy/tactile/<name>": "tactile frame of each observation [M,rows,cols] raw counts (also when not sent)",
     "policy/sys1_plan": "BEAST System-1 refined future per inference [M,T,8] (optional)",
     "policy/sys2_plan": "BEAST active System-2 coarse plan per inference [M,T,8] (optional)",
     "policy/obs_timestep": "BEAST streaming observation step [M] (optional)",
@@ -58,7 +59,7 @@ ARRAY_SCHEMA = {
     "command/arm_t": "wall time of each arm command sent by the controller",
     "command/arm": "arm commands: joint targets [K,7] or EE pose xyz+quat [K,7]",
     "command/gripper_t": "wall time of each gripper command",
-    "command/gripper": "gripper command [G] (closedness for Robotiq, width for Franka hand)",
+    "command/gripper": "gripper command [G] (closedness: 0 open, 1 closed; Robotiq and Franka Hand)",
     "camera/<name>/t": "capture time of the frame shown at each mp4 frame (mp4 is on the real time axis: "
     "frame k = first frame time + k / fps; repeated frames = no new policy input)",
 }
@@ -371,6 +372,13 @@ class EpisodeRecorder:
                             [d.get("sys2_source_timestep", -1) for d in diagnostics], dtype=np.int64
                         ),
                     }
+                )
+            tactile_names = sorted({n for p in pol for n in (p.get("tactile") or {})})
+            for tname in tactile_names:
+                rows = [p.get("tactile", {}).get(tname) for p in pol]
+                shape = next(np.shape(r) for r in rows if r is not None)
+                arrays[f"policy/tactile/{tname}"] = np.stack(
+                    [np.full(shape, np.nan, np.float32) if r is None else np.asarray(r, np.float32) for r in rows]
                 )
             if self._video is not None:
                 for cam, ts in self._video.timestamps.items():

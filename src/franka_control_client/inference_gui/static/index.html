@@ -98,13 +98,22 @@ details.section[open] > summary::before { content: "▾ "; }
   width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
 .field textarea, .review textarea { min-height: 54px; resize: vertical; }
 .field input:disabled, .field select:disabled, .field textarea:disabled { opacity: .55; }
+.grip-set { margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
+.grip-set input { width: 70px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.grip-set input:disabled { opacity: .55; }
 .hint { color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; min-width: 0; }
 .joint-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
 .joint-row input { width: 100%; min-width: 0; padding: 5px 2px; font-size: 12px; text-align: center; appearance: textfield; -moz-appearance: textfield; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font-variant-numeric: tabular-nums; }
 .joint-row input::-webkit-inner-spin-button, .joint-row input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .joint-row span { color: var(--text-muted); font-size: 10px; text-align: center; }
-.cam-row { display: grid; grid-template-columns: 1fr 1.3fr auto auto; gap: 6px; align-items: center; margin: 4px 0; }
+.cam-row { display: grid; grid-template-columns: 1fr 1.3fr auto auto auto; gap: 6px; align-items: center; margin: 4px 0; }
 .cam-row input[type=text] { width: 100%; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
+.tac-row { display: grid; grid-template-columns: 0.9fr 1.6fr 1.1fr auto auto; gap: 6px; align-items: center; margin: 4px 0; }
+.tac-row input[type=text] { width: 100%; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font-size: 12px; }
+.tacs { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; margin-top: 8px; }
+.tacs figure { margin: 0; }
+.tacs img { height: 280px; image-rendering: pixelated; border-radius: 4px; background: var(--surface-2); display: block; }
+.tacs figcaption { font-size: 11px; color: var(--text-muted); margin-top: 2px; max-width: 150px; }
 .dirty-note { color: var(--serious); font-weight: 600; }
 
 /* ---------- run card ---------- */
@@ -239,8 +248,16 @@ td.num, th.num { white-space: nowrap; }
           <button class="btn go big" id="btnStart" disabled>Start<kbd>N</kbd></button>
           <button class="btn big" id="btnStop" disabled>Stop<kbd>S</kbd></button>
           <button class="btn big" id="btnHome" disabled>Home<kbd>H</kbd></button>
+          <button class="btn big" id="btnGripOpen" disabled title="Not during a rollout (the policy controls the gripper)">Open gripper<kbd>O</kbd></button>
+          <button class="btn big" id="btnGripClose" disabled title="Not during a rollout (the policy controls the gripper)">Close gripper<kbd>P</kbd></button>
           <button class="btn danger big" id="btnEstop" title="Stops the control loop and sets the arm to Idle. Not a replacement for the hardware e-stop.">Software stop<kbd>Esc</kbd></button>
         </div>
+      </div>
+      <div class="row grip-set" id="gripSet" title="Used by every gripper command (policy, buttons). Applied and saved as soon as you change it; not during a rollout.">
+        <span>Gripper</span>
+        <label class="gs-robotiq">speed <input type="number" min="0" max="1" step="0.05" data-gk="gripper_speed"></label>
+        <label class="gs-robotiq">force <input type="number" min="0" max="1" step="0.05" data-gk="gripper_force"></label>
+        <label class="gs-panda" hidden>hand speed (m/s) <input type="number" min="0.005" max="0.2" step="0.01" data-gk="hand_speed"></label>
       </div>
       <div class="progress"><div id="progress"></div></div>
       <div class="task-line" id="taskLine"></div>
@@ -317,6 +334,17 @@ td.num, th.num { white-space: nowrap; }
       </div>
       <div class="cams" id="cams"></div>
       <div class="hint" id="camHint">Off by default to save bandwidth. Recording is independent of this toggle.</div>
+    </div>
+
+    <div class="card" id="tacCard">
+      <div class="row" style="justify-content:space-between">
+        <h2 style="margin:0">Tactile</h2>
+        <span class="row" style="gap:10px"><label class="switch">max <input type="number" id="tacVmax" value="4095" min="1" step="100" style="width:70px"></label>
+        <label class="switch"><input type="checkbox" id="tacToggle" checked> Live heatmap</label></span>
+      </div>
+      <div class="tacs" id="tacs"></div>
+      <div class="hint" id="tacHint">Connect to see the tactile heatmaps (sensors set under Tactile (OpenTac)).</div>
+      <div class="hint">Raw counts, as sent to the policy and saved. Colour scale only: 0 … max.</div>
     </div>
 
     <div class="card">
@@ -398,7 +426,7 @@ const FIELDS = [
   { sec: "Control pair", open: true, items: [
     { k: "control_pair", l: "Control pair", t: "select", o: [["joint", "Joint position (PolicyPandaControlPair)"], ["cartesian", "Cartesian pose (CartesianPolicyPandaControlPair)"]] },
     { k: "control_hz", l: "Control frequency (Hz)", t: "number", step: 1 },
-    { k: "home_q", l: "Home pose q0..q6 (rad)", t: "joints", wide: true, h: "Target of the Home button (gripper opens too). Apply to save; must be inside the joint limits." },
+    { k: "home_q", l: "Home pose q0..q6 (rad)", t: "joints", wide: true, h: "Target of the Home button (the gripper is left as it is). Apply to save; must be inside the joint limits." },
   ]},
   { sec: "Policy server", open: true, items: [
     { k: "policy_host", l: "Host (policy PC)", t: "text" },
@@ -417,6 +445,7 @@ const FIELDS = [
     { k: "dataset_image_width", l: "Image width (px)", t: "number", step: 1, h: "0 × 0 = camera resolution." },
     { k: "dataset_image_height", l: "Image height (px)", t: "number", step: 1 },
     { k: "dataset_force_torque", l: "Include observation.force_torque", t: "bool" },
+    { k: "dataset_tactile", l: "Include tactile", t: "bool", h: "Each tactile sensor as a float32 [rows, cols] feature (raw counts) under its policy key, e.g. observation.tactile_left." },
     { k: "dataset_use_videos", l: "Store images as video", t: "bool", h: "Off: lossless PNG frames (larger)." },
     { k: "robot_type", l: "robot_type", t: "text" },
   ]},
@@ -436,14 +465,18 @@ const FIELDS = [
     { k: "robot_name", l: "Robot name", t: "text" },
     { k: "robot_node_name", l: "Robot node", t: "text", h: "pyzlc node of the franka proxy. Empty = robot name." },
     { k: "gripper_type", l: "Gripper", t: "select", o: [["robotiq", "Robotiq"], ["panda", "Franka Hand"]] },
+    { k: "gripper_speed", l: "Gripper speed (Robotiq, 0–1)", t: "number", step: 0.05, h: "Every gripper command (policy, Home, buttons). Changeable while connected, not during a rollout; also next to the Open / Close gripper buttons." },
+    { k: "gripper_force", l: "Gripper force (Robotiq, 0–1)", t: "number", step: 0.05 },
+    { k: "hand_speed", l: "Hand speed (Franka Hand, m/s)", t: "number", step: 0.01 },
     { k: "node_name", l: "pyzlc node name", t: "text" },
     { k: "node_ip", l: "Robot PC IP", t: "text" },
     { k: "group_name", l: "pyzlc group", t: "text" },
     { k: "group_port", l: "Group port", t: "number", step: 1 },
     { k: "state_record_hz", l: "State record rate (Hz)", t: "number", step: 1 },
+    { k: "tactile_manifest", l: "Tactile design / manifest", t: "text", wide: true, h: "manifest.json or design .zip of the OpenTac skins. Empty = the copy cached for the skin each board holds." },
   ]},
 ];
-const CONN_KEYS = new Set(["sim", "robot_name", "robot_node_name", "gripper_type", "node_name", "node_ip", "group_name", "group_port", "cameras"]);
+const CONN_KEYS = new Set(["sim", "robot_name", "robot_node_name", "gripper_type", "node_name", "node_ip", "group_name", "group_port", "cameras", "tactile", "tactile_manifest"]);
 
 function buildForm() {
   const form = $("#cfgForm");
@@ -466,8 +499,11 @@ function buildForm() {
     html += `</details>`;
   }
   html += `<details class="section"><summary>Cameras</summary>
-    <div class="hint" style="margin:4px 0">pyzlc camera name · observation key sent to the policy (blank = observation.images.&lt;name&gt;) · send to policy</div>
-    <div id="camRows"></div><button type="button" class="btn" id="btnAddCam" style="margin-top:6px">Add camera</button></details>`;
+    <div class="hint" style="margin:4px 0">pyzlc camera name · observation key sent to the policy (blank = observation.images.&lt;name&gt;) · send to policy · BGR (camera sends BGR, e.g. OAK: swapped to RGB)</div>
+    <div id="camRows"></div><button type="button" class="btn" id="btnAddCam" style="margin-top:6px">Add camera</button></details>
+    <details class="section"><summary>Tactile (OpenTac)</summary>
+    <div class="hint" style="margin:4px 0">name (e.g. tactile_left) · serial port /dev/serial/by-id/… · observation key (blank = observation.&lt;name&gt;, the key of the collected data) · send to policy. Raw counts [rows, cols] float32.</div>
+    <div id="tacRows"></div><button type="button" class="btn" id="btnAddTac" style="margin-top:6px">Add tactile sensor</button></details>`;
   form.innerHTML = html;
   form.addEventListener("input", () => setDirty(true));
   form.addEventListener("change", () => setDirty(true));
@@ -477,7 +513,19 @@ function buildForm() {
     if (r && r.home_q) { S.cfg.home_q = r.home_q; setJoints("home_q", r.home_q); toast("Home pose set to the current pose"); }
   });
   $("#btnHomeDefault").addEventListener("click", () => { setJoints("home_q", DEFAULT_HOME_Q); setDirty(true); });
-  $("#btnAddCam").addEventListener("click", () => { addCamRow({ name: "", obs_key: "", send_to_policy: true }); setDirty(true); });
+  $("#btnAddCam").addEventListener("click", () => { addCamRow({ name: "", obs_key: "", send_to_policy: true, bgr: false }); setDirty(true); });
+  $("#btnAddTac").addEventListener("click", () => { addTacRow({ name: "", port: "", obs_key: "", send_to_policy: true }); setDirty(true); });
+}
+function addTacRow(t) {
+  const row = document.createElement("div");
+  row.className = "tac-row";
+  row.innerHTML = `<input type="text" class="t-name" placeholder="tactile_left" value="${esc(t.name)}">
+    <input type="text" class="t-port" placeholder="/dev/serial/by-id/…" value="${esc(t.port || "")}">
+    <input type="text" class="t-key" placeholder="observation.${esc(t.name || "…")}" value="${esc(t.obs_key || "")}">
+    <input type="checkbox" class="t-send" title="Send to policy" ${t.send_to_policy ? "checked" : ""}>
+    <button type="button" class="btn t-del" title="Remove">✕</button>`;
+  row.querySelector(".t-del").addEventListener("click", () => { row.remove(); setDirty(true); });
+  $("#tacRows").appendChild(row);
 }
 function addCamRow(c) {
   const row = document.createElement("div");
@@ -485,6 +533,7 @@ function addCamRow(c) {
   row.innerHTML = `<input type="text" class="c-name" placeholder="zed_right" value="${esc(c.name)}">
     <input type="text" class="c-key" placeholder="observation.images.…" value="${esc(c.obs_key)}">
     <input type="checkbox" class="c-send" title="Send to policy" ${c.send_to_policy ? "checked" : ""}>
+    <label class="switch" title="The camera publishes BGR (OAK / camera_depthai): swap to RGB"><input type="checkbox" class="c-bgr" ${c.bgr ? "checked" : ""}>BGR</label>
     <button type="button" class="btn c-del" title="Remove">✕</button>`;
   row.querySelector(".c-del").addEventListener("click", () => { row.remove(); setDirty(true); });
   $("#camRows").appendChild(row);
@@ -500,7 +549,10 @@ function fillForm(cfg) {
   }
   $("#camRows").innerHTML = "";
   (cfg.cameras || []).forEach(addCamRow);
+  $("#tacRows").innerHTML = "";
+  (cfg.tactile || []).forEach(addTacRow);
   setDirty(false);
+  syncGripSet(cfg);
 }
 function readForm() {
   const out = {};
@@ -511,15 +563,42 @@ function readForm() {
   }
   out.cameras = [...document.querySelectorAll("#camRows .cam-row")].map((r) => ({
     name: r.querySelector(".c-name").value.trim(), obs_key: r.querySelector(".c-key").value.trim(), send_to_policy: r.querySelector(".c-send").checked,
+    bgr: r.querySelector(".c-bgr").checked,
   })).filter((c) => c.name);
+  out.tactile = [...document.querySelectorAll("#tacRows .tac-row")].map((r) => ({
+    name: r.querySelector(".t-name").value.trim(), port: r.querySelector(".t-port").value.trim(),
+    obs_key: r.querySelector(".t-key").value.trim(), send_to_policy: r.querySelector(".t-send").checked,
+  })).filter((t) => t.name);
   return out;
+}
+// Gripper speed / force next to the open / close buttons: applied immediately.
+function syncGripSet(cfg) {
+  if (!cfg) return;
+  const panda = cfg.gripper_type === "panda";
+  document.querySelectorAll("#gripSet .gs-robotiq").forEach((el) => { el.hidden = panda; });
+  document.querySelectorAll("#gripSet .gs-panda").forEach((el) => { el.hidden = !panda; });
+  for (const el of document.querySelectorAll("#gripSet [data-gk]")) {
+    if (document.activeElement !== el) el.value = cfg[el.dataset.gk];
+  }
+}
+for (const el of document.querySelectorAll("#gripSet [data-gk]")) {
+  el.addEventListener("change", async () => {
+    const k = el.dataset.gk, v = Number(el.value);
+    try {
+      const r = await api("/api/config", { [k]: v });
+      S.cfg = r.config;
+      const f = $("#f_" + k); if (f) f.value = S.cfg[k];  // keep the setup form in step
+      toast(`${k.replace(/_/g, " ")} = ${S.cfg[k]}`);
+    } catch (e) { toast(e.message, true); }
+    syncGripSet(S.cfg);
+  });
 }
 function setDirty(d) { S.dirty = d; $("#dirtyNote").hidden = !d; }
 function lockForm(st) {
   const busy = ["running", "busy", "connecting"].includes(st.state);
   const connected = st.connected;
-  for (const el of document.querySelectorAll("#cfgForm [data-k], #cfgForm .cam-row input, #cfgForm .cam-row button, #btnAddCam")) {
-    const k = el.dataset.k || "cameras";
+  for (const el of document.querySelectorAll("#cfgForm [data-k], #cfgForm .cam-row input, #cfgForm .cam-row button, #btnAddCam, #cfgForm .tac-row input, #cfgForm .tac-row button, #btnAddTac")) {
+    const k = el.dataset.k || (el.closest(".tac-row") || el.id === "btnAddTac" ? "tactile" : "cameras");
     el.disabled = busy || (connected && CONN_KEYS.has(k));
   }
   $("#btnApply").disabled = busy || !S.dirty;
@@ -587,6 +666,8 @@ $("#btnStart").addEventListener("click", startRollout);
 $("#btnStop").addEventListener("click", () => act("stop"));
 $("#btnHome").addEventListener("click", () => act("home"));
 $("#btnHome2").addEventListener("click", () => act("home"));
+$("#btnGripOpen").addEventListener("click", () => act("gripper", { close: false }));
+$("#btnGripClose").addEventListener("click", () => act("gripper", { close: true }));
 $("#btnEstop").addEventListener("click", () => act("estop"));
 $("#btnClearErr").addEventListener("click", () => act("clear_error"));
 $("#btnSave").addEventListener("click", saveRollout);
@@ -634,6 +715,7 @@ document.addEventListener("keydown", (e) => {
   if (k === "n" && st === "idle") startRollout();
   else if (k === "s" && st === "running") act("stop");
   else if (k === "h" && (st === "idle" || st === "review")) act("home");
+  else if ((k === "o" || k === "p") && (st === "idle" || st === "review")) act("gripper", { close: k === "p" });
 });
 
 // ======================================================================= polling
@@ -698,6 +780,8 @@ function render(st) {
   $("#btnStop").disabled = stName !== "running";
   $("#btnHome").disabled = !["idle", "review"].includes(stName);
   $("#btnHome2").disabled = !["idle", "review"].includes(stName);
+  for (const el of document.querySelectorAll("#gripSet [data-gk]")) el.disabled = ["running", "busy", "connecting"].includes(stName);
+  $("#btnGripOpen").disabled = $("#btnGripClose").disabled = !(st.connected && ["idle", "review"].includes(stName));
   if ($("#btnHomeCurrent")) $("#btnHomeCurrent").disabled = !(st.connected && ["idle", "review"].includes(stName));
   $("#btnEstop").disabled = !st.connected;
 
@@ -731,6 +815,7 @@ function render(st) {
   renderCharts(st);
   renderRobot(st);
   syncCameras(st);
+  syncTactile(st);
   lockForm(st);
 }
 function reconnectBtn() {
@@ -1065,6 +1150,42 @@ function syncCameras(st) {
   }
 }
 $("#camToggle").addEventListener("change", (e) => { S.camsOn = e.target.checked; S.status && syncCameras(S.status); });
+
+// ======================================================================= tactile
+let tacNames = "";
+function syncTactile(st) {
+  const tac = st.tactile || {};
+  const names = Object.keys(tac);
+  const on = $("#tacToggle").checked;
+  $("#tacHint").textContent = !st.connected ? "Connect to see the tactile heatmaps (sensors set under Tactile (OpenTac))."
+    : !names.length ? "No tactile sensors configured." : "";
+  const key = (on ? "on:" : "off:") + names.join(",");
+  if (key !== tacNames) {
+    tacNames = key;
+    const box = $("#tacs");
+    box.innerHTML = "";
+    for (const n of names) {
+      const fig = document.createElement("figure");
+      fig.innerHTML = (on ? `<img alt="Tactile heatmap ${esc(n)}">` : "") + `<figcaption data-taccap="${esc(n)}">${esc(n)}</figcaption>`;
+      box.appendChild(fig);
+      const img = fig.querySelector("img");
+      if (!img) continue;
+      const next = () => { if (!img.isConnected) return; img.src = `/api/tactile/${encodeURIComponent(n)}?vmax=${Number($("#tacVmax").value) || 4095}&t=${Date.now()}`; };
+      img.onload = () => setTimeout(next, 120);
+      img.onerror = () => setTimeout(next, 1000);
+      next();
+    }
+  }
+  for (const n of names) {
+    const cap = document.querySelector(`[data-taccap="${CSS.escape(n)}"]`);
+    if (!cap) continue;
+    const t = tac[n];
+    const warn = t.stale ? ` · <span style="color:var(--critical)">${t.error ? esc(t.error) : "no new frames"}</span>` : "";
+    cap.innerHTML = `${esc(n)} · ${fmt(t.hz, 0)} Hz · max ${t.max == null ? "—" : Math.round(t.max)}` +
+      `<br>${t.policy_key ? "→ " + esc(t.policy_key) : "not sent to policy"}${warn}`;
+  }
+}
+$("#tacToggle").addEventListener("change", () => S.status && syncTactile(S.status));
 
 // ======================================================================= episodes
 async function loadEpisodes() {

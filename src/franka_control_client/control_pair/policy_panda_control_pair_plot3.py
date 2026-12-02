@@ -25,6 +25,7 @@ DEFAULT_CONTROL_HZ: float = 50
 GRIPPER_DEADBAND: float = 1e-3
 GRIPPER_SPEED = 0.7
 GRIPPER_FORCE = 0.3
+FRANKA_HAND_SPEED = 0.1  # m/s
 ACTION_LOG_INTERVAL_S: float = 0.5
 GRIPPER_TOGGLE_WARN_WINDOW_S: float = 3.0
 GRIPPER_TOGGLE_WARN_COUNT: int = 6
@@ -375,7 +376,7 @@ class PolicyPandaControlPair(ControlPair):
                 blocking=True,
             )
         else:
-            self.gripper.send_gripper_command(width=0.0, speed=0.1)
+            self.gripper.open(speed=FRANKA_HAND_SPEED)
 
     def control_step(self) -> None:
         # start_time = time.perf_counter()
@@ -407,15 +408,15 @@ class PolicyPandaControlPair(ControlPair):
                 )
                 self._last_gripper_cmd = gripper_cmd
         else:
-            max_width = None
-            state = self.gripper.current_state
-            if state is not None:
-                max_width = float(state.get("max_width", 0.0))
-            if max_width is None or max_width <= 0.0:
-                width = gripper_cmd
-            else:
-                width = gripper_cmd * max_width
-            self.gripper.send_gripper_command(width=width, speed=0.1)
+            # Franka Hand: same convention as Robotiq (1 = closed, 0 = open).
+            # Only send on change: every width command is a full hand motion.
+            if (
+                self._last_gripper_cmd is None
+                or abs(gripper_cmd - self._last_gripper_cmd)
+                > GRIPPER_DEADBAND
+            ):
+                self.gripper.send_closedness(gripper_cmd, speed=FRANKA_HAND_SPEED)
+                self._last_gripper_cmd = gripper_cmd
         # End_time = time.perf_counter()
         # print(f"command took {End_time - start_time:.3f} seconds")
 

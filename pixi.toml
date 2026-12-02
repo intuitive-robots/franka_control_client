@@ -25,6 +25,9 @@ omegaconf = "*"
 rerun-sdk = "*"
 tqdm = "*"
 pytest = ">=8.3.5"
+# OpenTac tactile fingers (franka_control_client.tactile.OpenTacSensor); clone next to this repo:
+#   git clone https://github.com/opentac/opentac ../opentac
+opentac = { path = "../opentac", editable = true }
 
 [tasks]
 policy-inference = "python examples/policy_inference_droid_lerobot_cartesian.py"

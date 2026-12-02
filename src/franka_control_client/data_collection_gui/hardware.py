@@ -3,7 +3,8 @@
 The existing control pairs are used unchanged:
 
     gello         GelloPandControlPair   (GELLO -> joint impedance, stiff or compliant gains)
-    vr            MQ3PandaControlPair    (Meta Quest 3 -> Cartesian impedance)
+    vr            MQ3PandaControlPair    (Meta Quest 3 -> Cartesian impedance, Robotiq)
+                  MQ3FrankaHandControlPair (same, Franka Hand: gripper_type "panda")
     keyboard      KeyboardPandaControlPair (browser keys -> Cartesian impedance, gripper untouched)
     kinesthetic   HumanPandaControlPair  (HumanControl: gravity-compensated hand guiding)
     teach_replay  HumanPandaControlPair  for the demo, teach_replay_collection.DemoReplayer for the replay
@@ -17,12 +18,14 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import numpy as np
 
 from ..control_pair.control_pair import ControlPair
+from ..franka_robot.franka_panda import FrankaPanda
 from ..franka_robot.panda_arm import ControlMode, RemotePandaArm
+from ..franka_robot.panda_gripper import RemotePandaGripper
 from ..franka_robot.panda_robotiq import PandaRobotiq
 from ..gello.gello import RemoteGello
 from ..inference_gui.hardware import (
@@ -31,11 +34,13 @@ from ..inference_gui.hardware import (
     Q_UPPER,
     SimCamera,
     SimPandaArm,
+    SimPandaGripper,
     SimRobotiqGripper,
     panda_fk,
     rot_to_quat,
 )
 from ..robotiq_gripper.robotiq_gripper import RemoteRobotiqGripper
+from ..gripper_override import GripperSettings, install_gripper_override
 from .config import CollectionConfig
 
 LOG = logging.getLogger(__name__)
@@ -44,26 +49,60 @@ GAINS = {"stiff": ControlMode.HybridJointImpedance, "compliant": ControlMode.Hyb
 LEADER_DIRS = {"gello": "Gello", "vr": "MQ3", "keyboard": "Keyboard"}  # leader folder names of the IRL format
 GRIPPER_SPEED = 0.7
 GRIPPER_FORCE = 0.3
+FRANKA_HAND_SPEED = 0.1  # m/s
+
+GripperT = Union[RemoteRobotiqGripper, RemotePandaGripper]
+RobotT = Union[PandaRobotiq, FrankaPanda]
 
 
 @dataclass
 class Rig:
     mode: str
     arm: RemotePandaArm
-    gripper: RemoteRobotiqGripper
-    robot: PandaRobotiq
+    gripper: GripperT
+    robot: RobotT
     pair: ControlPair
     cameras: Dict[str, Any] = field(default_factory=dict)
     leader: Any = None
     sim: bool = False
     _loops: List[Any] = field(default_factory=list)
+    tactile: Dict[str, Any] = field(default_factory=dict)  # name -> TactileSensor (reader thread running)
+    gripper_settings: GripperSettings = field(default_factory=GripperSettings)  # speed / force of every command
 
     @property
     def leader_dir(self) -> Optional[str]:
         return LEADER_DIRS.get(self.mode)
 
+    @property
+    def franka_hand(self) -> bool:
+        return isinstance(self.gripper, RemotePandaGripper)
+
     def send_gripper(self, position: float) -> None:
-        self.gripper.send_grasp_command(position=float(position), speed=GRIPPER_SPEED, force=GRIPPER_FORCE, blocking=False)
+        """Closedness command for either gripper: 0 = open, 1 = closed."""
+        if not self.franka_hand:
+            self.gripper.send_grasp_command(position=float(position), speed=GRIPPER_SPEED, force=GRIPPER_FORCE, blocking=False)
+        elif hasattr(self.pair, "set_gripper"):  # MQ3FrankaHandControlPair: keep its state in sync
+            self.pair.set_gripper(float(position), force=True)
+        else:
+            self.gripper.send_closedness(float(position), speed=FRANKA_HAND_SPEED)
+
+    def gripper_closedness(self) -> Optional[float]:
+        """Measured closedness (0 open, 1 closed); None without a state."""
+        state = self.gripper.current_state
+        if not isinstance(state, dict):
+            return None
+        if self.franka_hand:
+            return self.gripper.closedness
+        return float(state.get("position", 0.0))
+
+    def gripper_commanded(self) -> Optional[float]:
+        """Last commanded closedness reported by / sent to the gripper, if known."""
+        if self.franka_hand:
+            return self.gripper.commanded_closedness
+        state = self.gripper.current_state
+        if isinstance(state, dict) and 0.0 <= float(state.get("commanded_position", -1)) <= 1.0:
+            return float(state["commanded_position"])
+        return None
 
     def set_idle(self) -> None:
         try:
@@ -76,6 +115,7 @@ class Rig:
             self.pair.stop_control_pair()
         for loop in self._loops:
             loop.stop()
+        stop_tactile(self.tactile)
 
 
 def keyboard_settings(cfg: CollectionConfig) -> Dict[str, Any]:
@@ -93,7 +133,7 @@ def apply_keyboard_settings(leader: Any, cfg: CollectionConfig) -> None:
     leader.lo, leader.hi = np.asarray(s["bounds"][0], dtype=float), np.asarray(s["bounds"][1], dtype=float)
 
 
-def build_keyboard(cfg: CollectionConfig, robot: PandaRobotiq):
+def build_keyboard(cfg: CollectionConfig, robot: RobotT):
     from ..control_pair.keyboard_panda_control_pair import KeyboardPandaControlPair
     from ..keyboard.keyboard_controller import KeyboardController
 
@@ -103,14 +143,15 @@ def build_keyboard(cfg: CollectionConfig, robot: PandaRobotiq):
 
 # ======================================================================= real
 def build_real_rig(cfg: CollectionConfig, log: Callable[[str], None]) -> Rig:
-    log(f"Connecting to arm + Robotiq '{cfg.robot_name}'...")
+    hand = cfg.gripper_type == "panda"
+    log(f"Connecting to arm + {'Franka Hand' if hand else 'Robotiq'} '{cfg.robot_name}'...")
     arm = RemotePandaArm(cfg.robot_name)
     arm.node_name = cfg.robot_node_name or cfg.robot_name
     arm.connect()
-    gripper = RemoteRobotiqGripper(cfg.robot_name)
+    gripper: GripperT = RemotePandaGripper(cfg.robot_name) if hand else RemoteRobotiqGripper(cfg.robot_name)
     gripper.node_name = arm.node_name
     gripper.connect()
-    robot = PandaRobotiq("PandaRobotiq", arm, gripper)
+    robot: RobotT = FrankaPanda("FrankaPanda", arm, gripper) if hand else PandaRobotiq("PandaRobotiq", arm, gripper)
     leader: Any = None
     if cfg.mode == "gello":
         from ..control_pair.gello_panda_control_pair import GelloPandControlPair
@@ -120,13 +161,12 @@ def build_real_rig(cfg: CollectionConfig, log: Callable[[str], None]) -> Rig:
         leader.connect()
         pair: ControlPair = GelloPandControlPair(leader, robot, control_mode=GAINS[cfg.gello_gains])
     elif cfg.mode == "vr":
-        from ..control_pair.mq3_panda_control_pair import MQ3PandaControlPair
         from ..vr.meta_quest3 import MQ3Controller
 
         log(f"Waiting for Meta Quest 3 '{cfg.mq3_name}' ({cfg.mq3_ip})...")
         leader = MQ3Controller(cfg.mq3_name, cfg.mq3_ip, arm)
         leader.mq3.wait_for_connection()
-        pair = MQ3PandaControlPair(leader, robot)
+        pair = build_vr_pair(cfg, leader, robot)
     elif cfg.mode == "keyboard":
         leader, pair = build_keyboard(cfg, robot)
     else:
@@ -139,7 +179,7 @@ def build_real_rig(cfg: CollectionConfig, log: Callable[[str], None]) -> Rig:
 
         for cam in cfg.cameras:
             log(f"Waiting for camera '{cam.name}'...")
-            cameras[cam.name] = CameraDevice(cam.name, preview=False)
+            cameras[cam.name] = CameraDevice(cam.name, preview=False, bgr=cam.bgr)
     return Rig(cfg.mode, arm, gripper, robot, pair, cameras, leader)
 
 
@@ -214,10 +254,31 @@ class _SimRobot(PandaRobotiq):
         self.robotiq_gripper = gripper
 
 
+class _SimFrankaPanda(FrankaPanda):
+    def __init__(self, arm: RemotePandaArm, gripper: RemotePandaGripper) -> None:  # no super().__init__
+        self._name = "SimFrankaPanda"
+        self.panda_arm = arm
+        self.panda_gripper = gripper
+
+
+def build_vr_pair(cfg: CollectionConfig, leader: Any, robot: RobotT) -> ControlPair:
+    if cfg.gripper_type == "panda":
+        from ..control_pair.mq3_franka_hand_control_pair import MQ3FrankaHandControlPair
+
+        return MQ3FrankaHandControlPair(leader, robot, home_position=cfg.home_q)
+    from ..control_pair.mq3_panda_control_pair import MQ3PandaControlPair
+
+    return MQ3PandaControlPair(leader, robot)
+
+
 def build_sim_rig(cfg: CollectionConfig, log: Callable[[str], None]) -> Rig:
     arm = SimGuidedPandaArm(cfg.robot_name)
-    gripper = SimRobotiqGripper(cfg.robot_name)
-    robot = _SimRobot(arm, gripper)
+    if cfg.gripper_type == "panda":
+        gripper: GripperT = SimPandaGripper(cfg.robot_name)
+        robot: RobotT = _SimFrankaPanda(arm, gripper)
+    else:
+        gripper = SimRobotiqGripper(cfg.robot_name)
+        robot = _SimRobot(arm, gripper)
     leader: Any = None
     if cfg.mode == "gello":
         from ..control_pair.gello_panda_control_pair import GelloPandControlPair
@@ -225,10 +286,8 @@ def build_sim_rig(cfg: CollectionConfig, log: Callable[[str], None]) -> Rig:
         leader = SimGello(cfg.gello_name)
         pair: ControlPair = GelloPandControlPair(leader, robot, control_mode=GAINS[cfg.gello_gains])
     elif cfg.mode == "vr":
-        from ..control_pair.mq3_panda_control_pair import MQ3PandaControlPair
-
         leader = SimMQ3(arm)
-        pair = MQ3PandaControlPair(leader, robot)
+        pair = build_vr_pair(cfg, leader, robot)
     elif cfg.mode == "keyboard":
         leader, pair = build_keyboard(cfg, robot)
     else:
@@ -258,9 +317,28 @@ def rate_limit_control_step(pair: ControlPair, hz: float) -> None:
     pair.control_step = paced_step  # type: ignore[method-assign]
 
 
+# ==================================================================== tactile
+from ..tactile.rig import stop_tactile  # noqa: E402  (shared with the inference GUI)
+
+
+def build_tactile(cfg: CollectionConfig, log: Callable[[str], None]) -> Dict[str, Any]:
+    """Open every configured tactile sensor and wait for its first frame."""
+    from ..tactile.rig import open_tactile
+
+    return open_tactile(cfg.tactile, cfg.tactile_manifest, cfg.sim, log)
+
+
 def build_rig(cfg: CollectionConfig, log: Callable[[str], None]) -> Rig:
-    rig = build_sim_rig(cfg, log) if cfg.sim else build_real_rig(cfg, log)
-    if cfg.mode == "vr":
+    tactile = build_tactile(cfg, log)  # first: fails fast, before the robot connects
+    try:
+        rig = build_sim_rig(cfg, log) if cfg.sim else build_real_rig(cfg, log)
+    except Exception:
+        stop_tactile(tactile)
+        raise
+    rig.tactile = tactile
+    rig.gripper_settings = GripperSettings.from_config(cfg)
+    install_gripper_override(rig.gripper, rig.gripper_settings)
+    if cfg.mode == "vr" and cfg.gripper_type != "panda":  # MQ3FrankaHandControlPair paces itself
         from ..control_pair import mq3_panda_control_pair
 
         rate_limit_control_step(rig.pair, mq3_panda_control_pair.CONTROL_HZ)

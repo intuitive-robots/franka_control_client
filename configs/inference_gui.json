@@ -7,16 +7,21 @@
   "robot_name": "FrankaPanda",
   "robot_node_name": "robot_lab_robotiq_202",
   "gripper_type": "robotiq",
+  "gripper_speed": 0.7,
+  "gripper_force": 0.3,
+  "hand_speed": 0.1,
   "cameras": [
     {
       "name": "static_cam",
       "obs_key": "observation.images.static_cam",
-      "send_to_policy": true
+      "send_to_policy": true,
+      "bgr": true
     },
     {
       "name": "wrist_cam",
       "obs_key": "observation.images.wrist_cam",
-      "send_to_policy": true
+      "send_to_policy": true,
+      "bgr": true
     }
   ],
   "control_pair": "cartesian",
@@ -56,5 +61,21 @@
   "dataset_image_height": 224,
   "dataset_force_torque": true,
   "dataset_use_videos": true,
-  "robot_type": "franka_panda"
+  "robot_type": "franka_panda",
+  "tactile": [
+    {
+      "name": "tactile_left",
+      "port": "/dev/serial/by-id/usb-STMicroelectronics_GENERIC_G431KBUX_CDC_in_FS_Mode_207A36AC5831-if00",
+      "obs_key": "",
+      "send_to_policy": true
+    },
+    {
+      "name": "tactile_right",
+      "port": "/dev/serial/by-id/usb-STMicroelectronics_GENERIC_G431KBUX_CDC_in_FS_Mode_205F368E5831-if00",
+      "obs_key": "",
+      "send_to_policy": true
+    }
+  ],
+  "tactile_manifest": "/home/jjiang/Zhuoyue/Tac_VLA/StudydriveDownload-phawdk-chrome-2.0.4.zip",
+  "dataset_tactile": true
 }

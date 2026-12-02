@@ -18,12 +18,14 @@ Frame layout (the convention of ``dataset_utils/convert_data_to_lerobot_*.py``):
     observation.images.<camera>  "zed_" prefix removed: zed_right -> observation.images.right
     observation.state     (8)    joint: q0..q6, gripper | cartesian: x, y, z, qx, qy, qz, qw, gripper
     observation.force_torque (14) external joint torque (7), external wrench (6), gripper current
+    observation.<tactile>  (rows, cols) float32 raw counts of each Tactile/<name>.pt, at the same
+                                 robot sample as the state ("tactile_left" -> observation.tactile_left)
     action                (8)    leader:     the leader (GELLO joints / VR pose / replayed command)
                                              at the same sample, its gripper
                                  next_state: the follower state of the next frame, gripper command
                                              if recorded (kinesthetic), else the next gripper state
 
-Gripper values are Robotiq closedness (0 open, 1 closed).
+Gripper values are closedness (0 open, 1 closed), for Robotiq and Franka Hand alike.
 """
 
 from __future__ import annotations
@@ -41,8 +43,10 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 
 import numpy as np
 
+from ..tactile.rig import tactile_key
 from .irl_format import (
     SENSORS,
+    TACTILE,
     TIMESTAMPS,
     EpisodeLayout,
     detect_layout,
@@ -71,6 +75,7 @@ class ConvertOptions:
     image_size: Optional[Tuple[int, int]] = (256, 256)  # (width, height); None = native
     use_videos: bool = True
     force_torque: bool = True
+    tactile: bool = True  # every Tactile/<name>.pt of the first episode -> observation.<name>
     cameras: Optional[List[str]] = None  # None: every camera of the first episode
     camera_hz: Dict[str, float] = field(default_factory=dict)  # for recordings without camera timestamps
     task: str = ""  # empty: metadata task_instruction > metadata task > folder name
@@ -91,9 +96,10 @@ def state_names(space: str) -> List[str]:
 
 
 def build_features(
-    image_shapes: Dict[str, Tuple[int, int, int]], state_space: str, force_torque: bool, use_videos: bool
+    image_shapes: Dict[str, Tuple[int, int, int]], state_space: str, force_torque: bool, use_videos: bool,
+    tactile_shapes: Optional[Dict[str, Tuple[int, int]]] = None,
 ) -> Dict[str, dict]:
-    """``image_shapes``: feature key -> (H, W, C)."""
+    """``image_shapes``: feature key -> (H, W, C); ``tactile_shapes``: feature key -> (rows, cols)."""
     kind = "video" if use_videos else "image"
     features: Dict[str, dict] = {}
     for key, (h, w, c) in image_shapes.items():
@@ -108,6 +114,8 @@ def build_features(
             + [f"external_wrench_{i}" for i in range(6)]
             + ["gripper_current"],
         }
+    for key, shape in (tactile_shapes or {}).items():
+        features[key] = {"dtype": "float32", "shape": tuple(int(v) for v in shape), "names": None}
     features["action"] = {"dtype": "float32", "shape": (8,), "names": names}
     return features
 
@@ -189,7 +197,8 @@ def latest_at(times: np.ndarray, query: np.ndarray) -> np.ndarray:
 class EpisodePlan:
     """One IRL episode mapped onto the dataset grid; iterate ``frames()`` to get LeRobot frames."""
 
-    def __init__(self, ep: Path, opts: ConvertOptions, cameras: Optional[Sequence[str]] = None) -> None:
+    def __init__(self, ep: Path, opts: ConvertOptions, cameras: Optional[Sequence[str]] = None,
+                 tactile: Optional[Sequence[str]] = None) -> None:
         self.layout = layout = detect_layout(ep)
         self.opts = opts
         self.state_space, self.action_source = resolve_spaces(layout, opts)
@@ -198,6 +207,10 @@ class EpisodePlan:
         missing = [c for c in self.cameras if c not in layout.cameras]
         if missing:
             raise ValueError(f"camera(s) {missing} not recorded in this episode (has {layout.cameras})")
+        self.tactile = list(tactile if tactile is not None else (layout.tactile if opts.tactile else []))
+        missing = [n for n in self.tactile if n not in layout.tactile]
+        if missing:
+            raise ValueError(f"tactile sensor(s) {missing} not recorded in this episode (has {layout.tactile})")
         self.notes: List[str] = []
 
         ep = layout.path
@@ -232,6 +245,8 @@ class EpisodePlan:
                 cols["lead_pos"] = load_tensor(lead / "EE_pos.pt").reshape(-1, 3)
                 cols["lead_quat"] = load_tensor(lead / "EE_quat.pt").reshape(-1, 4)
             cols["lead_grip"] = _first_column(load_tensor(lead / "gripper_state.pt"))
+        for name in self.tactile:
+            cols[f"tac:{name}"] = load_tensor(ep / TACTILE / f"{name}.pt")
 
         # all robot columns are sampled with the timestamps; trim to the shortest
         n = min([len(t)] + [len(v) for v in cols.values() if v is not None])
@@ -330,8 +345,12 @@ class EpisodePlan:
             shapes[image_key(cam, self.opts.strip_zed_prefix)] = tuple(img.shape)
         return shapes
 
+    def tactile_shapes(self) -> Dict[str, Tuple[int, int]]:
+        return {tactile_key(n): tuple(self.cols[f"tac:{n}"].shape[1:]) for n in self.tactile}
+
     def features(self) -> Dict[str, dict]:
-        return build_features(self.image_shapes(), self.state_space, self.opts.force_torque, self.opts.use_videos)
+        return build_features(self.image_shapes(), self.state_space, self.opts.force_torque, self.opts.use_videos,
+                              self.tactile_shapes())
 
     def frames(self) -> Iterator[Dict[str, Any]]:
         c = self.cols
@@ -348,6 +367,8 @@ class EpisodePlan:
                 frame["observation.force_torque"] = np.concatenate(
                     [c["tau"][i][:7], c["wrench"][i][:6], [current]]
                 ).astype(np.float32)
+            for name in self.tactile:
+                frame[tactile_key(name)] = c[f"tac:{name}"][i].astype(np.float32)
             for cam in self.cameras:
                 j = int(self.cam_idx[cam][k])
                 if cam not in cache or cache[cam][0] != j:
@@ -362,6 +383,7 @@ class EpisodePlan:
             "duration_s": round(self.duration, 3),
             "robot_hz": round(self.robot_hz, 2),
             "camera_hz": {k: round(v, 2) for k, v in self.camera_hz.items()},
+            "tactile": self.tactile,
             "repeated_robot_frames": self.repeated_robot,
             "repeated_camera_frames": self.repeated_cam,
             "state_space": self.state_space,
@@ -494,6 +516,24 @@ class LeRobotSink:
 
 
 # ============================================================ batch convert
+def _source_key(path: Any) -> str:
+    return str(Path(path).expanduser().resolve())
+
+
+def converted_sources(root: Path) -> Dict[str, int]:
+    """IRL episode folder (resolved) -> episode index, from meta/irl_sources.json of a dataset."""
+    path = Path(root).expanduser() / "meta" / SOURCES_FILE
+    if not path.is_file():
+        return {}
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        LOG.warning("Cannot read %s: no duplicate check", path)
+        return {}
+    return {_source_key(e["source"]): int(e.get("episode_index", -1)) for e in entries
+            if isinstance(e, dict) and e.get("source")}
+
+
 def convert(
     episodes: Sequence[Path],
     output: Path,
@@ -502,8 +542,13 @@ def convert(
     progress: Optional[Progress] = None,
     cancel: Optional[threading.Event] = None,
     repo_id: Optional[str] = None,
+    skip_converted: bool = True,
 ) -> Dict[str, Any]:
-    """Convert IRL episodes into one LeRobot dataset; bad episodes are skipped and reported."""
+    """Convert IRL episodes into one LeRobot dataset; bad episodes are skipped and reported.
+
+    ``skip_converted``: when appending, episodes listed in the dataset's meta/irl_sources.json
+    (converted before) are left out and reported under ``already``.
+    """
     progress = progress or (lambda msg, frac: None)
     output = Path(output).expanduser().resolve()
     episodes = [Path(e) for e in episodes]
@@ -517,6 +562,22 @@ def convert(
             shutil.rmtree(output)
         elif existing != "append":
             raise ValueError(f"{output} already exists: choose append or overwrite")
+    already: List[Dict[str, Any]] = []
+    if skip_converted and dataset_exists(output):  # appending: leave out what the dataset already holds
+        done = converted_sources(output)
+        keep = []
+        for ep in episodes:
+            index = done.get(_source_key(ep))
+            if index is None:
+                keep.append(ep)
+            else:
+                already.append({"source": str(ep), "episode_index": index})
+                LOG.info("[ALREADY] %s is episode %d of %s", ep, index, output)
+        episodes = keep
+        if not episodes:
+            progress(f"Nothing to do: all {len(already)} episodes are already in the dataset", 1.0)
+            return {"output": str(output), "repo_id": repo_id or f"local/{output.name}",
+                    "written": [], "skipped": [], "already": already, "frames": 0}
 
     # the first episode that plans fine defines the features
     first, skipped = None, []
@@ -528,7 +589,7 @@ def convert(
             skipped.append({"source": str(ep), "error": f"{type(exc).__name__}: {exc}"})
     if first is None:
         raise ValueError(f"no convertible episode: {skipped[0]['error'] if skipped else ''}")
-    cameras = first.cameras
+    cameras, tactile = first.cameras, first.tactile
     features = first.features()
     signature = _feature_signature(features)  # create() adds keys to the dict it gets
     sink = LeRobotSink(output, opts.fps, copy.deepcopy(features), opts.robot_type, opts.use_videos, repo_id)
@@ -542,7 +603,7 @@ def convert(
             if any(s["source"] == str(ep) for s in skipped):
                 continue
             try:
-                plan = first if ep == first.layout.path else EpisodePlan(ep, opts, cameras=cameras)
+                plan = first if ep == first.layout.path else EpisodePlan(ep, opts, cameras=cameras, tactile=tactile)
                 if _feature_signature(plan.features()) != signature:
                     raise ValueError("different image sizes / features than the first episode")
                 frac0 = n / total
@@ -566,6 +627,7 @@ def convert(
         "repo_id": sink.repo_id,
         "written": written,
         "skipped": skipped,
+        "already": already,
         "frames": int(sum(w["frames"] for w in written)),
     }
 
@@ -581,12 +643,15 @@ def main() -> None:
                         help="image size; 0 0 = native")
     parser.add_argument("--images", action="store_true", help="PNG images instead of videos")
     parser.add_argument("--no-force-torque", action="store_true")
+    parser.add_argument("--no-tactile", action="store_true", help="leave the Tactile/ arrays out")
     parser.add_argument("--camera", action="append", help="repeatable; default: all")
     parser.add_argument("--camera-hz", action="append", default=[], metavar="NAME=HZ",
                         help="rate of a camera in recordings without camera timestamps")
     parser.add_argument("--task", default="")
     parser.add_argument("--robot-type", default="franka_panda")
     parser.add_argument("--append", action="store_true")
+    parser.add_argument("--allow-duplicates", action="store_true",
+                        help="append episodes even if the dataset already holds them (meta/irl_sources.json)")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -597,6 +662,7 @@ def main() -> None:
         image_size=tuple(args.size) if all(v > 0 for v in args.size) else None,
         use_videos=not args.images,
         force_torque=not args.no_force_torque,
+        tactile=not args.no_tactile,
         cameras=args.camera,
         camera_hz={k: float(v) for k, v in (s.split("=", 1) for s in args.camera_hz)},
         task=args.task,
@@ -607,6 +673,7 @@ def main() -> None:
     result = convert(
         episodes, args.output, opts,
         existing="overwrite" if args.overwrite else "append" if args.append else "fail",
+        skip_converted=not args.allow_duplicates,
         progress=lambda msg, frac: print(f"\r{msg:<80}", end="", flush=True),
     )
     print()

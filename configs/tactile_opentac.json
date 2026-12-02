@@ -1,0 +1,15 @@
+{
+  "manifest": "../StudydriveDownload-phawdk-chrome-2.0.4.zip",
+  "sensors": [
+    {
+      "name": "tactile_left",
+      "port": "/dev/serial/by-id/usb-STMicroelectronics_GENERIC_G431KBUX_CDC_in_FS_Mode_207A36AC5831-if00",
+      "note": "left finger, no case yet (reads ~0 at rest)"
+    },
+    {
+      "name": "tactile_right",
+      "port": "/dev/serial/by-id/usb-STMicroelectronics_GENERIC_G431KBUX_CDC_in_FS_Mode_205F368E5831-if00",
+      "note": "right finger, with case: preloaded at rest (mean ~230, max ~2600 counts)"
+    }
+  ]
+}

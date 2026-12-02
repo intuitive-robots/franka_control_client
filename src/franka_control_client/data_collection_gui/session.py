@@ -34,6 +34,8 @@ from .config import CONNECTION_FIELDS, CollectionConfig
 from .hardware import GAINS, Rig, apply_keyboard_settings, build_rig
 from .irl_format import (
     METADATA,
+    TACTILE,
+    TACTILE_SEQ_SUFFIX,
     IRLEpisodeWriter,
     find_episodes,
     follower_columns,
@@ -46,6 +48,7 @@ from .irl_format import (
 
 LOG = logging.getLogger("data_collection_gui")
 STAGING = ".staging"
+TACTILE_STALE_S = 0.5  # a tactile frame older than this is not recorded (sensor stalled / unplugged)
 
 
 class State(str, enum.Enum):
@@ -196,6 +199,8 @@ class CollectionSession:
                 self.saved_rev += 1  # task / data dir may have changed
             if "mode" in changed or "task" in changed:
                 self.demo = None
+            if self.rig is not None:
+                self.rig.gripper_settings.update_from(self.cfg)
             if self.rig is not None and self.rig.mode == "keyboard":
                 apply_keyboard_settings(self.rig.leader, self.cfg)
                 self.rig.pair.home_position = tuple(self.cfg.home_q)
@@ -290,9 +295,9 @@ class CollectionSession:
                 self._check_lerobot_options()
             kind = "demo" if cfg.mode == "teach_replay" else "episode"
             if cfg.mode in ("kinesthetic", "teach_replay", "keyboard"):
-                state = rig.gripper.current_state
-                if isinstance(state, dict) and 0.0 <= float(state.get("commanded_position", -1)) <= 1.0:
-                    self._gripper_cmd = float(state["commanded_position"])
+                commanded = rig.gripper_commanded()
+                if commanded is not None:
+                    self._gripper_cmd = commanded
                 if cfg.mode == "keyboard":
                     rig.leader.gripper = self._gripper_cmd
                     rig.leader.release_all()
@@ -305,7 +310,7 @@ class CollectionSession:
             with self._lock:
                 self.state = State.IDLE
             if rig.pair.is_running:
-                rig.pair.stop_control_pair()
+                self._keep_gripper(rig, rig.pair.stop_control_pair)
             raise ActionError(f"Could not start: {exc}") from exc
         with self._lock:
             self.state = State.RECORDING
@@ -317,12 +322,17 @@ class CollectionSession:
         grip = rig.gripper.current_state
         if arm is None or not isinstance(grip, dict):
             raise _Unavailable("arm or gripper state missing")
-        position = float(grip.get("position", 0.0))
-        if position == 0.0:
-            position = self._last_gripper_pos
-        else:
-            self._last_gripper_pos = position
+        position = rig.gripper_closedness()
+        if position is None:
+            raise _Unavailable("gripper state missing")
+        if not rig.franka_hand:
+            if position == 0.0:
+                position = self._last_gripper_pos
+            else:
+                self._last_gripper_pos = position
         values = follower_columns(cfg.robot_name, arm, grip, position)
+        if rig.franka_hand:
+            values[f"{cfg.robot_name}/gripper_width.pt"] = float(grip["width"])
         if rec.kind == "episode" and cfg.mode == "gello":
             state = rig.leader.current_state
             if state is None or state.get("gello_arm_state") is None or state.get("gello_gripper_state") is None:
@@ -333,6 +343,11 @@ class CollectionSession:
             if signal is None:
                 raise _Unavailable("VR control signal missing")
             values.update(mq3_columns(rig.leader_dir, signal))
+            if rig.franka_hand and hasattr(rig.pair, "gripper_command"):
+                # the binary command actually sent (hysteresis on the trigger), 1 = closed;
+                # the raw trigger is kept next to it
+                values[f"{rig.leader_dir}/trigger.pt"] = values[f"{rig.leader_dir}/gripper_state.pt"]
+                values[f"{rig.leader_dir}/gripper_state.pt"] = float(rig.pair.gripper_command)
         elif rec.kind == "episode" and cfg.mode == "keyboard":
             if not rig.pair.is_running or not rig.leader.anchored:
                 raise _Unavailable("keyboard target not anchored yet")
@@ -348,6 +363,16 @@ class CollectionSession:
             })
         if rec.kind in ("demo",) or (rec.kind == "episode" and cfg.mode == "kinesthetic"):
             values[f"{cfg.robot_name}/gripper_command.pt"] = self._gripper_cmd
+        for name, sensor in rig.tactile.items():
+            frame = sensor.get_frame()
+            if frame is None:
+                raise _Unavailable(f"tactile '{name}' has no frame")
+            age = time.perf_counter() - frame["t_recv"]
+            if age > TACTILE_STALE_S:
+                raise _Unavailable(f"tactile '{name}' stalled ({age:.1f} s without a frame"
+                                   + (f", {sensor.last_error}" if sensor.last_error else "") + ")")
+            values[f"{TACTILE}/{name}.pt"] = frame["image"]
+            values[f"{TACTILE}/{name}{TACTILE_SEQ_SUFFIX}.pt"] = float(frame["seq"])
         return values
 
     def _record_loop(self, rec: Recording) -> None:
@@ -434,7 +459,7 @@ class CollectionSession:
                     self.replayer.stop()
                     self.replayer = None
             elif rig is not None and rig.pair.is_running:
-                rig.pair.stop_control_pair()  # control_end(): arm Idle (+ gripper open for teleop)
+                self._keep_gripper(rig, rig.pair.stop_control_pair)  # control_end(): arm Idle, gripper kept
             writer = rec.writer
             if save and writer.n_samples < 2:
                 self.log(f"Only {writer.n_samples} samples recorded, discarding.", "warn")
@@ -495,6 +520,22 @@ class CollectionSession:
             "sim": cfg.sim,
             "saved_irl": not rec.staging,
         }
+        if self.rig is not None and self.rig.tactile:
+            cols = w.columns
+            tactile_meta = {}
+            for name, sensor in self.rig.tactile.items():
+                seq = np.asarray(cols.get(f"{TACTILE}/{name}{TACTILE_SEQ_SUFFIX}.pt", []), dtype=np.float64)
+                new = int(np.count_nonzero(np.diff(seq))) + 1 if len(seq) else 0
+                tactile_meta[name] = {
+                    "shape": list(sensor.shape),
+                    "port": getattr(sensor, "port", None),
+                    "sensor_hz": round(float(sensor.rate_hz), 2),
+                    "new_frames": new,  # distinct sensor frames among the samples
+                    "units": "counts",
+                }
+            meta["tactile"] = tactile_meta
+            if cfg.tactile_manifest:
+                meta["tactile_manifest"] = str(cfg.tactile_manifest)
         if cfg.mode == "gello":
             meta["gello_gains"] = cfg.gello_gains
         if rec.kind == "replay" and self.demo is not None:
@@ -546,6 +587,21 @@ class CollectionSession:
         self.log(f"Keyboard workspace: z floor set to the current EE height {z:.4f} m.")
         return {"kb_workspace_min": cfg.kb_workspace_min}
 
+    def _keep_gripper(self, rig: Rig, fn: Callable[[], Any]) -> None:
+        """Run fn with every gripper command dropped (the gripper keeps its state), then
+        take the measured state as the last command (control pairs that send on change)."""
+        rig.gripper_settings.hold = True
+        try:
+            fn()
+        finally:
+            rig.gripper_settings.hold = False
+        closedness = rig.gripper_closedness()
+        if closedness is not None:
+            if hasattr(rig.pair, "assume_gripper"):  # VR + Franka Hand
+                rig.pair.assume_gripper(closedness)
+            if self.cfg.mode in ("kinesthetic", "teach_replay"):
+                self._gripper_cmd = closedness
+
     def reset(self) -> None:
         with self._lock:
             self._require(State.IDLE)
@@ -556,9 +612,9 @@ class CollectionSession:
 
         def work() -> None:
             try:
-                if rig.mode == "keyboard":
-                    rig.pair.home_position = tuple(self.cfg.home_q)
-                rig.pair.control_reset()
+                if hasattr(rig.pair, "home_position"):  # keyboard, VR + Franka Hand
+                    rig.pair.home_position = tuple(float(q) for q in self.cfg.home_q)
+                self._keep_gripper(rig, rig.pair.control_reset)  # reset moves the arm only
                 self.log(f"Reset done ({RESET_TEXT[self.cfg.mode]}).")
             except Exception as exc:
                 self.log(f"Reset failed: {exc}", "error")
@@ -728,6 +784,7 @@ class CollectionSession:
             image_size=cfg.lerobot_image_size,
             use_videos=cfg.lerobot_use_videos,
             force_torque=cfg.lerobot_force_torque,
+            tactile=cfg.lerobot_tactile,
             task=cfg.instruction,
             robot_type=cfg.robot_type,
         )
@@ -753,8 +810,13 @@ class CollectionSession:
         self._lerobot_q.put(job)
 
     def requeue_lerobot(self, path: str) -> Dict[str, Any]:
+        from .irl_to_lerobot import _source_key, converted_sources
+
         p = self._check_path_in_task(path)
         self._check_lerobot_options()
+        index = converted_sources(Path(self.cfg.lerobot_dir)).get(_source_key(p))
+        if index is not None:
+            raise ActionError(f"{p.name} is already episode {index} of {self.cfg.lerobot_dir}.")
         self._queue_lerobot(p, cleanup=False)
         self.log(f"Queued {p.name} for the LeRobot dataset {self.cfg.lerobot_dir}.")
         return {}
@@ -832,6 +894,7 @@ class CollectionSession:
                 image_size=(w, h) if w > 0 and h > 0 else None,
                 use_videos=bool(p.get("use_videos", True)),
                 force_torque=bool(p.get("force_torque", True)),
+                tactile=bool(p.get("tactile", True)),
                 cameras=list(p.get("cameras")) if p.get("cameras") is not None else None,
                 camera_hz={k: float(v) for k, v in (p.get("camera_hz") or {}).items() if v not in (None, "")},
                 task=str(p.get("task") or ""),
@@ -842,6 +905,7 @@ class CollectionSession:
         if not 1 <= opts.fps <= 200:
             raise ActionError("fps must be within [1, 200]")
         existing = str(p.get("existing") or "fail")
+        skip_converted = bool(p.get("skip_converted", True))
         self._convert_cancel.clear()
         self.convert_status = {"running": True, "message": "Starting...", "fraction": 0.0, "result": None, "error": None}
 
@@ -853,11 +917,15 @@ class CollectionSession:
         def work() -> None:
             self.log(f"Converting {len(episodes)} IRL episodes -> {output} at {opts.fps:g} fps...")
             try:
-                result = convert(episodes, Path(output), opts, existing, progress, self._convert_cancel)
+                result = convert(episodes, Path(output), opts, existing, progress, self._convert_cancel,
+                                 skip_converted=skip_converted)
+                already = result.get("already", [])
                 self.convert_status.update(result=result, message=f"Done: {len(result['written'])} episodes, "
-                                           f"{result['frames']} frames, {len(result['skipped'])} skipped")
+                                           f"{result['frames']} frames, {len(result['skipped'])} skipped"
+                                           + (f", {len(already)} already in the dataset" if already else ""))
                 self.log(f"Conversion done: {len(result['written'])} episodes -> {result['output']}"
-                         + (f", {len(result['skipped'])} skipped" if result["skipped"] else ""))
+                         + (f", {len(result['skipped'])} skipped" if result["skipped"] else "")
+                         + (f", {len(already)} already in the dataset (not added again)" if already else ""))
                 for s in result["skipped"][:10]:
                     self.log(f"  skipped {s['source']}: {s['error']}", "warn")
             except ConversionCancelled:
@@ -941,9 +1009,9 @@ class CollectionSession:
                 out["q"] = [float(v) for v in arm["q"]][:7]
                 if "EE_pos" in arm:
                     out["ee_pos"] = [float(v) for v in arm["EE_pos"]]
-            grip = rig.gripper.current_state
-            if isinstance(grip, dict):
-                out["gripper"] = float(grip.get("position", 0.0))
+            grip = rig.gripper_closedness()
+            if grip is not None:
+                out["gripper"] = float(grip)
             if rig.mode == "gello" and rig.leader is not None:
                 st = rig.leader.current_state
                 if st and st.get("gello_arm_state"):
@@ -999,6 +1067,7 @@ class CollectionSession:
             "recording": recording,
             "robot": self.robot_snapshot(),
             "cameras": list(self.rig.cameras) if self.rig is not None else [],
+            "tactile": self.tactile_status(),
             "demo": {"source": str(self.demo.source) if self.demo.source else None, "duration_s": self.demo.duration,
                      "samples": len(self.demo.t)} if self.demo is not None else None,
             "saved_rev": self.saved_rev,
@@ -1009,6 +1078,39 @@ class CollectionSession:
             "logs": logs,
         }
 
+    def tactile_status(self) -> Dict[str, Any]:
+        rig = self.rig
+        out: Dict[str, Any] = {}
+        if rig is None:
+            return out
+        for name, sensor in rig.tactile.items():
+            frame = sensor.get_frame()
+            age = None if frame is None else time.perf_counter() - frame["t_recv"]
+            out[name] = {
+                "hz": round(float(sensor.rate_hz), 1),
+                "age_s": None if age is None else round(age, 3),
+                "max": None if frame is None else float(np.max(frame["image"])),
+                "mean": None if frame is None else float(np.mean(frame["image"])),
+                "shape": list(sensor.shape),
+                "error": sensor.last_error,
+                "stale": age is None or age > TACTILE_STALE_S,
+            }
+        return out
+
+    def tactile_frame(self, name: str, vmax: float = 4095.0, scale: int = 16) -> Optional[np.ndarray]:
+        """Heatmap of the latest tactile frame (RGB uint8), for the live view."""
+        rig = self.rig
+        if rig is None or name not in rig.tactile:
+            return None
+        sensor = rig.tactile[name]
+        frame = sensor.get_frame()
+        if frame is None:
+            return None
+        import cv2
+
+        bgr = sensor.colorize(frame["image"], vmax=vmax, scale=scale)
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
     def camera_frame(self, name: str) -> Optional[np.ndarray]:
         rig = self.rig
         if rig is None or name not in rig.cameras:
@@ -1017,10 +1119,10 @@ class CollectionSession:
 
 
 RESET_TEXT = {
-    "gello": "move the arm to the GELLO pose",
-    "vr": "go home and re-anchor the VR controller",
-    "kinesthetic": "go home and enable hand guiding",
-    "teach_replay": "go home and enable hand guiding",
+    "gello": "move the arm to the GELLO pose, gripper untouched",
+    "vr": "go home and re-anchor the VR controller, gripper untouched",
+    "kinesthetic": "go home and enable hand guiding, gripper untouched",
+    "teach_replay": "go home and enable hand guiding, gripper untouched",
     "keyboard": "go home (gripper untouched)",
 }
 RESET_LABEL = {

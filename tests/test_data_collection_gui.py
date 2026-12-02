@@ -270,3 +270,45 @@ def test_sim_keyboard_session_moves_and_records(tmp_path):
         if s.state == State.IDLE:
             s.disconnect()
         s.shutdown()
+
+
+def test_append_skips_converted_episodes(tmp_path):
+    pytest.importorskip("lerobot")
+    import time as _time
+
+    from franka_control_client.data_collection_gui.config import CollectionConfig
+    from franka_control_client.data_collection_gui.irl_to_lerobot import ConvertOptions, convert
+    from franka_control_client.data_collection_gui.session import CollectionSession, State
+
+    s = CollectionSession(CollectionConfig.from_dict(dict(
+        sim=True, mode="vr", data_dir=str(tmp_path), task="t", record_hz=50,
+        cameras=[{"name": "cam", "hz": 10}], save_lerobot=False)))
+
+    def wait():
+        t0 = _time.time()
+        while s.state != State.IDLE:
+            assert _time.time() - t0 < 30, s.state
+            _time.sleep(0.05)
+
+    try:
+        s.connect()
+        wait()
+        for _ in range(2):
+            s.start()
+            _time.sleep(1.0)
+            s.finish(save=True, reason="test")
+            _time.sleep(0.2)
+            wait()
+        eps = sorted(Path(e["path"]) for e in s.episodes()["episodes"])
+    finally:
+        if s.state == State.IDLE:
+            s.disconnect()
+        s.shutdown()
+    out, opts = tmp_path / "lr", ConvertOptions(fps=10, image_size=(32, 32), use_videos=False)
+    assert [w["episode_index"] for w in convert(eps[:1], out, opts)["written"]] == [0]
+    r = convert(eps, out, opts, existing="append")
+    assert [w["episode_index"] for w in r["written"]] == [1]
+    assert [(a["source"], a["episode_index"]) for a in r["already"]] == [(str(eps[0]), 0)]
+    r = convert(eps, out, opts, existing="append")
+    assert r["written"] == [] and len(r["already"]) == 2
+    assert [w["episode_index"] for w in convert(eps[:1], out, opts, existing="append", skip_converted=False)["written"]] == [2]

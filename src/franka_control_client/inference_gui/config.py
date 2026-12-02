@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from ..gripper_override import validate_gripper_settings
+
 CONTROL_PAIRS = ("joint", "cartesian")
 GRIPPER_TYPES = ("robotiq", "panda")
 INFERENCE_MODES = ("sync", "async")
@@ -33,6 +35,8 @@ CONNECTION_FIELDS = {
     "robot_node_name",
     "gripper_type",
     "cameras",
+    "tactile",
+    "tactile_manifest",
 }
 
 
@@ -44,10 +48,39 @@ class CameraConfig:
     obs_key: str = ""
     # False: only shown on the dashboard / recorded, never sent to the policy.
     send_to_policy: bool = True
+    # The publisher sends BGR in rgb_data (OAK / camera_depthai): swap to RGB on read.
+    bgr: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.bgr, bool):
+            self.bgr = str(self.bgr).lower() in ("1", "true", "yes", "on")
 
     @property
     def policy_key(self) -> str:
         return self.obs_key or f"observation.images.{self.name}"
+
+
+@dataclass
+class TactileConfig:
+    # Data / observation name, e.g. "tactile_left" (as in the data collection GUI).
+    name: str
+    # Serial port, preferably /dev/serial/by-id/... (ignored in simulation).
+    port: str = ""
+    # Observation key sent to the policy. Empty -> "observation.<name>" (the training key).
+    obs_key: str = ""
+    # False: only shown on the dashboard / recorded, never sent to the policy.
+    send_to_policy: bool = True
+
+    def __post_init__(self) -> None:
+        self.name, self.port, self.obs_key = str(self.name).strip(), str(self.port).strip(), str(self.obs_key).strip()
+        if not isinstance(self.send_to_policy, bool):
+            self.send_to_policy = str(self.send_to_policy).lower() in ("1", "true", "yes", "on")
+
+    @property
+    def policy_key(self) -> str:
+        from ..tactile.rig import tactile_key
+
+        return self.obs_key or tactile_key(self.name)
 
 
 @dataclass
@@ -61,7 +94,14 @@ class SessionConfig:
     robot_name: str = "FrankaPanda"  # topic / service prefix: <robot_name>/franka_arm_state
     robot_node_name: str = ""  # pyzlc node of the franka proxy; empty -> robot_name
     gripper_type: str = "robotiq"
+    # every gripper command (policy, Home, manual) uses these; live-updated while connected
+    gripper_speed: float = 0.7  # Robotiq, 0..1
+    gripper_force: float = 0.3  # Robotiq, 0..1
+    hand_speed: float = 0.1  # Franka Hand, m/s
     cameras: List[CameraConfig] = field(default_factory=list)
+    # OpenTac tactile fingers: raw counts [rows, cols] float32 in every observation
+    tactile: List[TactileConfig] = field(default_factory=list)
+    tactile_manifest: str = ""  # manifest.json / design .zip; empty -> the board's cached manifest
 
     # ---- control pair ------------------------------------------------------
     control_pair: str = "joint"  # "joint" | "cartesian"
@@ -126,6 +166,7 @@ class SessionConfig:
     dataset_image_width: int = 0  # 0 -> camera resolution
     dataset_image_height: int = 0
     dataset_force_torque: bool = True  # observation.force_torque (14)
+    dataset_tactile: bool = True  # observation.<tactile> [rows, cols] raw counts, under the policy key
     dataset_use_videos: bool = True  # False stores PNG frames
     robot_type: str = "franka_panda"
 
@@ -135,6 +176,7 @@ class SessionConfig:
             raise ValueError(f"control_pair must be one of {CONTROL_PAIRS}")
         if self.gripper_type not in GRIPPER_TYPES:
             raise ValueError(f"gripper_type must be one of {GRIPPER_TYPES}")
+        validate_gripper_settings(self.gripper_speed, self.gripper_force, self.hand_speed)
         if self.inference_mode not in INFERENCE_MODES:
             raise ValueError(f"inference_mode must be one of {INFERENCE_MODES}")
         if not 1.0 <= float(self.control_hz) <= 1000.0:
@@ -172,6 +214,14 @@ class SessionConfig:
         names = [c.name for c in self.cameras]
         if len(names) != len(set(names)):
             raise ValueError("camera names must be unique")
+        tac = [t.name for t in self.tactile]
+        if len(tac) != len(set(tac)) or any(not n.isidentifier() for n in tac):
+            raise ValueError("tactile names must be unique identifiers (letters, digits, _), e.g. tactile_left")
+        if not self.sim and any(not t.port for t in self.tactile):
+            raise ValueError("every tactile sensor needs a serial port")
+        keys = [c.policy_key for c in self.cameras] + [t.policy_key for t in self.tactile]
+        if len(keys) != len(set(keys)):
+            raise ValueError("camera / tactile observation keys must be unique")
 
     @property
     def dataset_image_size(self) -> Optional[tuple]:
@@ -195,6 +245,10 @@ class SessionConfig:
                 continue  # ignore unknown keys (older/newer config files)
             if key == "cameras":
                 value = [c if isinstance(c, CameraConfig) else CameraConfig(**c) for c in value]
+            elif key == "tactile":
+                value = [t if isinstance(t, TactileConfig) else TactileConfig(
+                    **{k: v for k, v in t.items() if k in ("name", "port", "obs_key", "send_to_policy")})
+                    for t in value]
             kwargs[key] = value
         cfg = cls(**kwargs)
         cfg._coerce_types()

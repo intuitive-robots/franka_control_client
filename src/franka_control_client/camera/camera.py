@@ -24,8 +24,12 @@ class CameraDevice(RemoteDevice):
         camera_name: str,
         preview: bool,
         final_size: Tuple[int, int] = None,
+        bgr: bool = False,
     ) -> None:
+        """``bgr``: the publisher sends BGR in ``rgb_data`` (e.g. hardware_collection's
+        camera_depthai); get_image() then swaps the channels so it always returns RGB."""
         super().__init__(camera_name)
+        self.bgr = bool(bgr)
         self.image_subscriber = LatestMsgSubscriber(f"{self._name}")
         self.preview = preview
         self.final_size = final_size
@@ -47,8 +51,10 @@ class CameraDevice(RemoteDevice):
         image_array = image_array.reshape(
             (frame["height"], frame["width"], frame["channels"])
         )
-        if self.preview:
+        if self.preview:  # cv2.imshow wants BGR: show the buffer before any swap
             self.show_preview_rgb(image_array)
+        if self.bgr and image_array.shape[2] >= 3:
+            image_array = np.ascontiguousarray(image_array[..., 2::-1])
         if self.final_size is not None:
             image_array = cv2.resize(image_array, self.final_size)
         return image_array

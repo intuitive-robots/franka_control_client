@@ -1,8 +1,14 @@
 {
   "sim": true,
   "cameras": [
-    {"name": "zed_right", "hz": 15.0},
-    {"name": "zed_wrist", "hz": 15.0}
+    {
+      "name": "zed_right",
+      "hz": 15.0
+    },
+    {
+      "name": "zed_wrist",
+      "hz": 15.0
+    }
   ],
   "mode": "gello",
   "data_dir": "sim_data_collection",
@@ -13,5 +19,17 @@
   "save_lerobot": true,
   "lerobot_fps": 15.0,
   "lerobot_image_width": 128,
-  "lerobot_image_height": 96
+  "lerobot_image_height": 96,
+  "tactile": [
+    {
+      "name": "tactile_left",
+      "port": "/dev/serial/by-id/usb-STMicroelectronics_GENERIC_G431KBUX_CDC_in_FS_Mode_207A36AC5831-if00"
+    },
+    {
+      "name": "tactile_right",
+      "port": "/dev/serial/by-id/usb-STMicroelectronics_GENERIC_G431KBUX_CDC_in_FS_Mode_205F368E5831-if00"
+    }
+  ],
+  "tactile_manifest": "",
+  "lerobot_tactile": true
 }

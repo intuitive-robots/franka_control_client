@@ -24,6 +24,14 @@ SKIP_SERIES = {"timestamp", "frame_index", "episode_index", "index", "task_index
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+def _flat(v: Any) -> np.ndarray:
+    """A parquet cell -> 1-D float array (2-D features come back as arrays of arrays)."""
+    arr = np.asarray(v)
+    if arr.dtype == object:
+        arr = np.stack([np.asarray(x, dtype=np.float64) for x in arr])
+    return np.asarray(arr, dtype=np.float64).reshape(-1)
+
+
 class DatasetView:
     def __init__(self, root: Path) -> None:
         import pandas as pd
@@ -115,8 +123,12 @@ class DatasetView:
             if key in SKIP_SERIES or f["dtype"] in ("video", "image", "string") or key not in df.columns:
                 continue
             try:
-                values = np.stack([np.asarray(v, dtype=np.float64).reshape(-1) for v in df[key].to_numpy()])
+                values = np.stack([_flat(v) for v in df[key].to_numpy()])
             except (TypeError, ValueError):
+                continue
+            if len(f.get("shape") or ()) >= 2:  # tactile arrays: summary curves, not one per taxel
+                series[key] = {"names": ["sum", "max", "mean"],
+                               "values": [values.sum(1).tolist(), values.max(1).tolist(), values.mean(1).tolist()]}
                 continue
             names = f.get("names")
             if isinstance(names, dict):  # older style {"motors": [...]}

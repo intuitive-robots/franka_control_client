@@ -5,6 +5,7 @@ GET  /api/status?log_after=    state, recording stats, robot, export/convert pro
 GET  /api/config               settings
 GET  /api/episodes             episodes of the current task folder
 GET  /api/camera/<name>?w=     live camera frame (JPEG)
+GET  /api/tactile/<name>?vmax= live tactile heatmap (PNG, 16 px per taxel)
 GET  /api/fs?path=             folder browser
 GET  /api/irl/scan?path=       IRL episodes below a folder
 GET  /api/viz/episode?ep=      numeric series + video spans of an episode (open dataset)
@@ -137,6 +138,8 @@ def make_handler(session: CollectionSession):
                     self._send_json(session.cfg.to_dict())
                 elif url.path == "/api/episodes":
                     self._send_json(session.episodes())
+                elif url.path.startswith("/api/tactile/"):
+                    self._tactile(url.path[len("/api/tactile/"):], float(q.get("vmax", "4095")))
                 elif url.path.startswith("/api/camera/"):
                     self._camera(url.path[len("/api/camera/"):], int(q.get("w", "480")))
                 elif url.path == "/api/fs":
@@ -178,6 +181,18 @@ def make_handler(session: CollectionSession):
             if not ok:
                 raise RuntimeError("JPEG encoding failed")
             self._send_bytes(buf.tobytes(), "image/jpeg")
+
+        def _tactile(self, name: str, vmax: float) -> None:
+            import cv2
+
+            frame = session.tactile_frame(name, vmax=max(vmax, 1.0))
+            if frame is None:
+                self._send_json({"error": f"tactile sensor {name!r} not available"}, HTTPStatus.NOT_FOUND)
+                return
+            ok, buf = cv2.imencode(".png", cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+            if not ok:
+                raise RuntimeError("PNG encoding failed")
+            self._send_bytes(buf.tobytes(), "image/png")
 
         # ------------------------------------------------------------ POST
         def do_POST(self) -> None:  # noqa: N802

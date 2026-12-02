@@ -5,15 +5,22 @@ existing tools in ``dataset_utils/`` and ``teach_replay_collection.Demo.load`` k
 
     <episode>/
       timestamps.pt                 [N] time.perf_counter() of every robot sample
-      FrankaPanda/                  follower arm + Robotiq gripper, [N, ...] float64
+      FrankaPanda/                  follower arm + gripper (Robotiq or Franka Hand), [N, ...] float64
         joint_pos.pt  joint_vel.pt  ee_pos.pt (O_T_EE, 16, column-major)
         external_joint_torque.pt  external_wrench.pt  gripper_state.pt  gripper_current.pt
+                                    (gripper_state: closedness, 0 open, 1 closed, for both grippers;
+                                     gripper_current: 0 for the Franka Hand)
         EE_pos.pt  EE_quat.pt       (when the arm reports them)
+        gripper_width.pt            (Franka Hand: measured finger width, m)
         gripper_command.pt          (kinesthetic / teach & replay: commanded gripper position)
       Gello/                        GELLO leader: joint_pos [N,7], gripper_state [N], gripper_command [N]
       MQ3/                          VR leader: EE_pos [N,3], EE_quat [N,4], gripper_state [N]
+                                    (Franka Hand: gripper_state = binary command sent, trigger.pt = raw trigger)
       Keyboard/                     keyboard leader (target): EE_pos, EE_quat, gripper_state, EE_vel [N,3]
       Traj/                         teach & replay, replay episodes: commands sent to the arm
+      Tactile/                      tactile arrays, read at every robot sample (latest frame):
+        <name>.pt [N, rows, cols]   raw counts (OpenTac: 0..~4095), e.g. tactile_left.pt
+        <name>_seq.pt [N]           frame counter of the sensor (repeats = no new frame yet)
       sensors/<camera>/000000.png   BGR PNG frames
       camera_timestamps.pt          {camera: [F] perf_counter of every frame}   (written by the GUI)
       metadata.json                 mode, task, rates, ...                       (written by the GUI)
@@ -44,6 +51,8 @@ TIMESTAMPS = "timestamps.pt"
 CAMERA_TIMESTAMPS = "camera_timestamps.pt"
 METADATA = "metadata.json"
 SENSORS = "sensors"
+TACTILE = "Tactile"
+TACTILE_SEQ_SUFFIX = "_seq"
 FOLLOWER_FILES = ("joint_pos.pt", "external_joint_torque.pt")
 SKIP_DIRS = {SENSORS, "lerobot", "images", "videos", "data", "meta", "__pycache__"}
 
@@ -255,6 +264,14 @@ class EpisodeLayout:
     leader_space: Optional[str]  # "joint" | "cartesian"
     cameras: List[str] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
+    tactile: List[str] = field(default_factory=list)  # Tactile/<name>.pt
+
+
+def tactile_names(ep: Path) -> List[str]:
+    d = Path(ep) / TACTILE
+    if not d.is_dir():
+        return []
+    return sorted(p.stem for p in d.glob("*.pt") if not p.stem.endswith(TACTILE_SEQ_SUFFIX))
 
 
 def _files(d: Path) -> set:
@@ -263,7 +280,7 @@ def _files(d: Path) -> set:
 
 def detect_layout(ep: Path) -> EpisodeLayout:
     ep = Path(ep)
-    subdirs = sorted(d for d in ep.iterdir() if d.is_dir() and d.name != SENSORS)
+    subdirs = sorted(d for d in ep.iterdir() if d.is_dir() and d.name not in (SENSORS, TACTILE))
     follower = None
     for d in subdirs:
         if set(FOLLOWER_FILES) <= _files(d):
@@ -289,7 +306,7 @@ def detect_layout(ep: Path) -> EpisodeLayout:
             meta = json.loads((ep / METADATA).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
-    return EpisodeLayout(ep, follower, leader, leader_space, cameras, meta)
+    return EpisodeLayout(ep, follower, leader, leader_space, cameras, meta, tactile_names(ep))
 
 
 def load_tensor(path: Path) -> np.ndarray:
@@ -335,6 +352,7 @@ def summarize_episode(ep: Path, root: Optional[Path] = None) -> Dict[str, Any]:
             leader=layout.leader,
             leader_space=layout.leader_space,
             cameras=cams,
+            tactile=layout.tactile,
             mode=layout.metadata.get("mode"),
             kind=layout.metadata.get("kind"),
             task=layout.metadata.get("task"),

@@ -86,7 +86,7 @@ details.section[open] > summary::before { content: "▾ "; }
 .pair { display: grid; grid-template-columns: 1fr auto 1fr; gap: 4px; align-items: center; }
 .joint-row { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
 .joint-row input { width: 100%; min-width: 0; padding: 5px 2px; font-size: 12px; text-align: center; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
-.cam-row { display: grid; grid-template-columns: 1fr 76px auto; gap: 6px; align-items: center; margin: 4px 0; }
+.cam-row { display: grid; grid-template-columns: 1fr 76px auto auto; gap: 6px; align-items: center; margin: 4px 0; }
 .cam-row input { width: 100%; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
 .cam-row input[type=checkbox] { width: auto; }
 .dirty-note { color: var(--serious); font-weight: 600; }
@@ -122,10 +122,16 @@ details.section[open] > summary::before { content: "▾ "; }
 .tooltip .tt-row { display: grid; grid-template-columns: 14px 1fr auto; gap: 6px; align-items: center; }
 .tooltip i { display: inline-block; width: 12px; border-top: 2px solid; }
 
-.cams { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.cams { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
 .cams figure { margin: 0; }
 .cams img, .cams video { width: 100%; border-radius: 6px; background: var(--surface-2); display: block; aspect-ratio: 4 / 3; object-fit: contain; }
 .cams figcaption { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+.tacs { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+.tacs figure { margin: 0; }
+.tacs img { height: 300px; image-rendering: pixelated; border-radius: 4px; background: var(--surface-2); display: block; }
+.tacs figcaption { font-size: 11px; color: var(--text-muted); margin-top: 2px; max-width: 140px; }
+.tac-row { display: grid; grid-template-columns: 110px 1fr auto; gap: 6px; align-items: center; margin: 4px 0; }
+.tac-row input { width: 100%; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); font-size: 12px; }
 
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { text-align: left; padding: 4px 5px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -186,6 +192,11 @@ tr.click:hover td { background: var(--surface-2); }
           <option value="keyboard">Keyboard (push-T, Cartesian)</option>
         </select></div>
       <div class="hint" id="modeHint"></div>
+      <div class="field"><label>Gripper</label>
+        <select data-key="gripper_type"><option value="robotiq">Robotiq</option><option value="panda">Franka Hand (VR / keyboard)</option></select></div>
+      <div class="field" title="Robotiq, every command in every mode (0..1, scaled to the gripper registers by the server). Changeable while connected, not while recording."><label>Gripper speed (Robotiq, 0–1)</label><input type="number" min="0" max="1" step="0.05" data-key="gripper_speed"></div>
+      <div class="field" title="Robotiq grip force, every command in every mode (0..1). Changeable while connected, not while recording."><label>Gripper force (Robotiq, 0–1)</label><input type="number" min="0" max="1" step="0.05" data-key="gripper_force"></div>
+      <div class="field" title="Franka Hand finger speed of every command. Changeable while connected, not while recording."><label>Hand speed (Franka Hand, m/s)</label><input type="number" min="0.005" max="0.2" step="0.01" data-key="hand_speed"></div>
       <div class="field" data-modes="gello"><label>Arm gains</label>
         <select data-key="gello_gains"><option value="stiff">stiff (HybridJointImpedance)</option><option value="compliant">compliant (contact-rich)</option></select></div>
       <div class="field"><label>Task (folder)</label><input type="text" data-key="task"></div>
@@ -206,6 +217,7 @@ tr.click:hover td { background: var(--surface-2); }
           <div class="field"><label>Action</label><select data-key="lerobot_action_source"><option value="auto">auto</option><option value="leader">leader (GELLO / VR / replay cmd)</option><option value="next_state">next follower state</option></select></div>
           <label class="check"><input type="checkbox" data-key="lerobot_use_videos"> videos (AV1) instead of PNG images</label>
           <label class="check"><input type="checkbox" data-key="lerobot_force_torque"> observation.force_torque (14)</label>
+          <label class="check"><input type="checkbox" data-key="lerobot_tactile"> tactile: observation.&lt;name&gt; (rows × cols, raw counts)</label>
           <div class="field wide"><label>LeRobot dataset folder</label>
             <div class="pathrow"><input type="text" data-key="lerobot_root" id="lerobotRootInput"><button class="btn small" data-browse="lerobot_root">…</button></div></div>
         </div>
@@ -213,7 +225,14 @@ tr.click:hover td { background: var(--surface-2); }
 
       <details class="section" open><summary>Cameras</summary>
         <div id="camRows"></div>
-        <div class="row"><button class="btn small" id="addCam">+ camera</button><span class="hint">rate 0 = every robot sample</span></div>
+        <div class="row"><button class="btn small" id="addCam">+ camera</button><span class="hint">rate 0 = every robot sample · BGR: camera sends BGR (OAK), swapped to RGB</span></div>
+      </details>
+
+      <details class="section" open><summary>Tactile (OpenTac)</summary>
+        <div id="tacRows"></div>
+        <div class="row"><button class="btn small" id="addTac">+ tactile</button><span class="hint">name, e.g. tactile_left · port /dev/serial/by-id/… · read at every robot sample</span></div>
+        <div class="field wide"><label>Design / manifest (empty = board's cached)</label>
+          <input type="text" data-key="tactile_manifest" placeholder="/path/to/design.zip or manifest.json"></div>
       </details>
 
       <details class="section" data-modes="teach_replay" open><summary>Replay</summary>
@@ -328,14 +347,20 @@ tr.click:hover td { background: var(--surface-2); }
       <div class="legend" id="gripLegend"></div>
       <div class="chart-wrap"><canvas id="liveGrip" height="90"></canvas></div>
     </div>
+  </div>
 
+  <div class="col col3">
     <div class="card">
       <h2>Cameras <span class="grow"></span><label class="check" style="margin:0"><input type="checkbox" id="liveCams"> live view</label></h2>
       <div class="cams" id="camView"><span class="hint">Connect, then tick live view (recording does not depend on it).</span></div>
     </div>
-  </div>
 
-  <div class="col col3">
+    <div class="card" id="tacCard">
+      <h2>Tactile <span class="grow"></span><label class="check" style="margin:0"><input type="checkbox" id="liveTac" checked> live</label>
+        <label class="check" style="margin:0 0 0 8px">max <input type="number" id="tacVmax" value="4095" min="1" step="100" style="width:70px"></label></h2>
+      <div class="tacs" id="tacView"><span class="hint">Connect to see the tactile heatmaps (sensors set under Setup → Tactile).</span></div>
+    </div>
+
     <div class="card">
       <h2>Episodes <span class="grow"></span><span class="hint" id="epCount"></span></h2>
       <div class="hint mono" id="epRoot"></div>
@@ -370,6 +395,7 @@ tr.click:hover td { background: var(--surface-2); }
       <h2>LeRobot output</h2>
       <div class="field wide"><label>Output folder</label><div class="pathrow"><input class="txt" type="text" id="cvOutput"><button class="btn small" id="cvOutBrowse">…</button></div></div>
       <div class="field"><label>If it exists</label><select id="cvExisting"><option value="fail">stop</option><option value="append">append episodes</option><option value="overwrite">overwrite</option></select></div>
+      <label class="check" title="append: episodes listed in the dataset's meta/irl_sources.json (converted before) are not added again"><input type="checkbox" id="cvSkipDone" checked> Skip episodes already in the dataset</label>
       <div class="field"><label>fps</label><input type="number" id="cvFps" min="1" max="200" value="15"></div>
       <div class="field"><label>Image W × H (0 = native)</label><div class="pair"><input type="number" id="cvW" value="256" min="0"><span class="hint">×</span><input type="number" id="cvH" value="256" min="0"></div></div>
       <div class="field"><label>State space</label><select id="cvState"><option value="auto">auto</option><option value="joint">joint</option><option value="cartesian">cartesian</option></select></div>
@@ -487,7 +513,7 @@ let cfg = null, dirty = false;
 const MODE_HINTS = {
   gello: "GELLO leader arm → Panda in joint impedance. Reset moves the arm to the GELLO pose; teleop runs while recording. Saves Gello/ (joints, gripper) as leader.",
   keyboard: "Browser keys → Cartesian impedance, EE orientation locked: arrows move in the table plane, Q/E up/down, Shift slow (push-T). Reset/Home and episode start/end never open the gripper (keeps the pusher). Saves Keyboard/ (target pose, velocity, gripper) as leader.",
-  vr: "Meta Quest 3: hold the right grip to move the arm, index trigger = gripper. Reset goes home and re-anchors the controller. Saves MQ3/ (EE pose, gripper) as leader.",
+  vr: "Meta Quest 3: hold the right grip to move the arm, index trigger = gripper. Reset goes home and re-anchors the controller (gripper untouched). Saves MQ3/ (EE pose, gripper) as leader.",
   kinesthetic: "Hand guiding (HumanControl, gravity compensated). Reset goes home and lets the arm float; O/P open/close the gripper and are saved as gripper_command.",
   teach_replay: "Record a hand-guided demo (→ demo/), then Replay: the robot moves to its start and replays it with the original timing, recorded again (→ replay/, commands in Traj/).",
 };
@@ -499,28 +525,43 @@ function fillForm(c) {
     if (el.type === "checkbox") el.checked = !!v; else el.value = v ?? "";
   });
   $("camRows").innerHTML = "";
-  (c.cameras || []).forEach((cam) => addCamRow(cam.name, cam.hz));
+  (c.cameras || []).forEach((cam) => addCamRow(cam.name, cam.hz, cam.bgr));
+  $("tacRows").innerHTML = "";
+  (c.tactile || []).forEach((t) => addTacRow(t.name, t.port));
   for (const [id, key] of [["kbMin", "kb_workspace_min"], ["kbMax", "kb_workspace_max"]])
     $(id).innerHTML = (c[key] || []).map((v, i) => `<input type="number" step="0.01" data-vec="${key}" value="${v}" title="${"xyz"[i]}">`).join("");
   $("homeRow").innerHTML = (c.home_q || []).map((q, i) => `<input type="number" step="0.01" data-home="${i}" value="${q}" title="joint ${i + 1}">`).join("");
   setDirty(false); updateModeVisibility();
 }
-function addCamRow(name = "", hz = 25) {
+function addCamRow(name = "", hz = 25, bgr = false) {
   const row = document.createElement("div");
   row.className = "cam-row";
-  row.innerHTML = `<input type="text" placeholder="zed_right" value="${esc(name)}"><input type="number" min="0" max="200" step="1" value="${hz}" title="Hz"><button class="btn small" title="remove">✕</button>`;
+  row.innerHTML = `<input type="text" placeholder="zed_right" value="${esc(name)}"><input type="number" min="0" max="200" step="1" value="${hz}" title="Hz"><label class="check" style="margin:0" title="the camera publishes BGR (OAK / camera_depthai): swap to RGB"><input type="checkbox" class="c-bgr" ${bgr ? "checked" : ""}>BGR</label><button class="btn small" title="remove">✕</button>`;
   row.querySelector("button").onclick = () => { row.remove(); setDirty(true); };
   row.querySelectorAll("input").forEach((i) => i.oninput = () => setDirty(true));
   $("camRows").appendChild(row);
 }
-$("addCam").onclick = () => { addCamRow("", 25); setDirty(true); };
+$("addCam").onclick = () => { addCamRow("", 25, false); setDirty(true); };
+function addTacRow(name = "", port = "") {
+  const row = document.createElement("div");
+  row.className = "tac-row";
+  row.innerHTML = `<input type="text" placeholder="tactile_left" value="${esc(name)}"><input type="text" placeholder="/dev/serial/by-id/…" value="${esc(port)}"><button class="btn small" title="remove">✕</button>`;
+  row.querySelector("button").onclick = () => { row.remove(); setDirty(true); };
+  row.querySelectorAll("input").forEach((i) => i.oninput = () => setDirty(true));
+  $("tacRows").appendChild(row);
+}
+$("addTac").onclick = () => { addTacRow("", ""); setDirty(true); };
 function formValues() {
   const out = {};
   fieldEls().forEach((el) => { out[el.dataset.key] = el.type === "checkbox" ? el.checked : el.value; });
   out.cameras = [...$("camRows").children].map((r) => {
     const [n, h] = r.querySelectorAll("input");
-    return {name: n.value.trim(), hz: Number(h.value || 0)};
+    return {name: n.value.trim(), hz: Number(h.value || 0), bgr: r.querySelector(".c-bgr").checked};
   }).filter((c) => c.name);
+  out.tactile = [...$("tacRows").children].map((r) => {
+    const [n, p] = r.querySelectorAll("input");
+    return {name: n.value.trim(), port: p.value.trim()};
+  }).filter((t) => t.name);
   out.home_q = [...document.querySelectorAll("[data-home]")].map((e) => Number(e.value));
   for (const key of ["kb_workspace_min", "kb_workspace_max"])
     out[key] = [...document.querySelectorAll(`[data-vec="${key}"]`)].map((e) => Number(e.value));
@@ -551,7 +592,7 @@ $("revertBtn").onclick = async () => fillForm(await api("/api/config"));
 // Export / import: the form as a JSON file, so each user can keep and reload their own settings.
 const CFG_FILE_KIND = "franka_data_collection_gui_config";
 const CONN_KEYS = new Set(["sim", "node_name", "node_ip", "group_name", "group_port", "robot_name",
-  "robot_node_name", "gello_name", "mq3_name", "mq3_ip", "cameras", "mode", "gello_gains"]);  // = config.CONNECTION_FIELDS
+  "robot_node_name", "gello_name", "mq3_name", "mq3_ip", "cameras", "mode", "gello_gains", "gripper_type", "tactile", "tactile_manifest"]);  // = config.CONNECTION_FIELDS
 $("cfgExportBtn").onclick = () => {
   const c = {...(cfg || {}), ...formValues()};  // what the form shows, applied or not
   const doc = {kind: CFG_FILE_KIND, version: 1, exported: new Date().toISOString(), config: c};
@@ -759,6 +800,7 @@ function renderStatus(s) {
   } else live.length = 0;
   if (currentTab === "collect") drawLive();
   updateCams(s);
+  updateTac(s);
   renderConvertStatus(s.convert);
 }
 function clock(s) { const m = Math.floor(s / 60); return `${m}:${(s - 60 * m).toFixed(1).padStart(4, "0")}`; }
@@ -967,6 +1009,36 @@ function loadCam(img) {
 }
 $("liveCams").onchange = () => status && updateCams(status);
 
+// ------------------------------------------------------------------ live tactile
+let tacKey = "";
+function updateTac(s) {
+  const tac = s.tactile || {};
+  const names = Object.keys(tac);
+  const on = $("liveTac").checked && names.length;
+  const key = (s.connected ? "c:" : "d:") + (on ? names.join(",") : "");
+  if (key !== tacKey) {
+    tacKey = key;
+    $("tacView").innerHTML = on ? names.map((n) => `<figure><img data-tac="${esc(n)}" alt="${esc(n)}"><figcaption data-taccap="${esc(n)}">${esc(n)}</figcaption></figure>`).join("")
+      : `<span class="hint">${!s.connected ? "Connect to see the tactile heatmaps (sensors set under Setup → Tactile)."
+        : names.length ? "Tick live to show the heatmaps (recording does not depend on it)." : "No tactile sensors configured (Setup → Tactile)."}</span>`;
+    $("tacView").querySelectorAll("img").forEach(loadTac);
+  }
+  for (const n of names) {
+    const cap = document.querySelector(`[data-taccap="${CSS.escape(n)}"]`);
+    if (!cap) continue;
+    const t = tac[n];
+    const warn = t.stale ? ` <span class="flag-warn">${t.error ? esc(t.error) : "no new frames"}</span>` : "";
+    cap.innerHTML = `${esc(n)} · ${fmt(t.hz, 0)} Hz · max ${t.max == null ? "–" : Math.round(t.max)}${warn}`;
+  }
+}
+function loadTac(img) {
+  if (!document.body.contains(img)) return;
+  const next = () => setTimeout(() => loadTac(img), 120);
+  img.onload = next; img.onerror = () => setTimeout(() => loadTac(img), 1000);
+  img.src = `/api/tactile/${encodeURIComponent(img.dataset.tac)}?vmax=${Number($("tacVmax").value) || 4095}&t=${Date.now()}`;
+}
+$("liveTac").onchange = () => status && updateTac(status);
+
 // ------------------------------------------------------------------ episodes (collect)
 async function refreshEpisodes() {
   try {
@@ -1063,7 +1135,7 @@ $("cvRun").onclick = async () => {
   const camera_hz = {};
   document.querySelectorAll("[data-cvhz]").forEach((i) => { if (i.value) camera_hz[i.dataset.cvhz] = Number(i.value); });
   const payload = {
-    episodes, cameras, camera_hz, output: $("cvOutput").value.trim(), existing: $("cvExisting").value,
+    episodes, cameras, camera_hz, output: $("cvOutput").value.trim(), existing: $("cvExisting").value, skip_converted: $("cvSkipDone").checked,
     fps: Number($("cvFps").value), width: Number($("cvW").value), height: Number($("cvH").value),
     state_space: $("cvState").value, action_source: $("cvAction").value, use_videos: $("cvVideos").checked,
     force_torque: $("cvFT").checked, task: $("cvTask").value, robot_type: $("cvRobotType").value,
@@ -1080,6 +1152,7 @@ function renderConvertStatus(c) {
   const r = c.result;
   $("cvView").hidden = !(r && !c.running && r.written.length);
   $("cvResult").innerHTML = r && !c.running ? `<div class="mono">${esc(r.output)}</div>` + (r.skipped.length ? `<div>Skipped:</div>` + r.skipped.map((s) => `<div>· ${esc(s.source.split("/").slice(-2).join("/"))}: ${esc(s.error)}</div>`).join("") : "")
+    + ((r.already || []).length ? `<div>Already in the dataset (not added again):</div>` + r.already.map((s) => `<div>· ${esc(s.source.split("/").slice(-2).join("/"))} = episode ${s.episode_index}</div>`).join("") : "")
     + (r.written.length && r.written[0].notes.length ? `<div>Notes (first episode): ${esc(r.written[0].notes.join("; "))}</div>` : "") : "";
 }
 

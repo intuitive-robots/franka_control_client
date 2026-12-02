@@ -12,6 +12,7 @@ Frame layout (the convention of ``dataset_utils/convert_data_to_lerobot_*.py``):
     observation.images.<key>   the camera under the same key the policy gets
     observation.state          joint pair: q0..q6, gripper  | cartesian: xyz, quat xyzw, gripper
     observation.force_torque   tau_ext(7), O_F_ext_hat_K(6), gripper current  (optional)
+    observation.<tactile>      [rows, cols] float32 raw counts, under the policy key (optional)
     action                     what the controller played at the NEXT frame:
                                joint targets / EE pose + gripper command (1 = closed)
 
@@ -59,8 +60,10 @@ def build_features(
     image_shapes: Dict[str, Tuple[int, int, int]],
     use_videos: bool,
     force_torque: bool,
+    tactile_shapes: Optional[Dict[str, Tuple[int, int]]] = None,
 ) -> Dict[str, dict]:
-    """``image_shapes``: feature key -> (H, W, C) of the stored frames."""
+    """``image_shapes``: feature key -> (H, W, C) of the stored frames;
+    ``tactile_shapes``: feature key -> (rows, cols)."""
     kind = "video" if use_videos else "image"
     features: Dict[str, dict] = {}
     for key, (h, w, c) in image_shapes.items():
@@ -75,6 +78,8 @@ def build_features(
             + [f"external_wrench_{i}" for i in range(6)]
             + ["gripper_current"],
         }
+    for key, shape in (tactile_shapes or {}).items():
+        features[key] = {"dtype": "float32", "shape": tuple(int(v) for v in shape), "names": None}
     features["action"] = {"dtype": "float32", "shape": (8,), "names": names}
     return features
 

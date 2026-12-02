@@ -245,7 +245,7 @@ class IRLDataCollection(DataCollectionManager):
         follower_arm_state = self.follower_arm.capture_step()
         follower_gripper_state = self.follower_gripper.capture_step()
         #robotiq sometimes can not get state in time, so use last time to pad
-        if follower_gripper_state["position"] == 0.0:
+        if follower_gripper_state["position"] == 0.0 and "width" not in follower_gripper_state:
             follower_gripper_state["position"] = self.last_gripper
         else:
             self.last_gripper = follower_gripper_state["position"]

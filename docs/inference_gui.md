@@ -65,7 +65,11 @@ The dashboard binds to `127.0.0.1`. From another machine use
    not a replacement for the hardware e-stop), or auto-stop on time limit / safety / error.
 5. **Review card** — name (default `<batch>_epNNN`), description (pre-filled with the notes),
    outcome (success / partial / failure / unlabeled) → **Save** (`Ctrl+Enter`) or **Discard**.
-   **Home** (`H`) is available in between. Saved rollouts can be re-labeled later from the
+   **Home** (`H`, moves the arm only; the gripper keeps its state) and **Open / Close gripper**
+   (`O` / `P`; not during a rollout, when the policy controls the gripper) are available in
+   between. Start, Stop, Save and Discard never command the gripper. The gripper speed / force
+   fields under these buttons (Franka Hand: hand speed) are applied and saved on change and
+   used by every gripper command, the policy's included. Saved rollouts can be re-labeled later from the
    table (*Edit*); changes are kept in `meta.json["edits"]`.
 
 Sync mode (default) is observe → infer → play `exec_steps` rows → observe; the arm holds

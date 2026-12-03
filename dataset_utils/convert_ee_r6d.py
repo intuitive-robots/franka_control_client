@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 import numpy as np
@@ -88,6 +89,16 @@ def _cut_interventions(frames: pd.DataFrame, eps: pd.DataFrame, history: int, fp
             out_eps.append(row)
             n += len(c)
     return pd.concat(out_frames, ignore_index=True), pd.DataFrame(out_eps).reset_index(drop=True)
+
+
+def write_provenance(args) -> None:
+    """provenance.json (labview, workspace tools/labview/SCHEMA.md); a rollout source's policy is carried over."""
+    src = args.src / "provenance.json"
+    parent = json.loads(src.read_text()) if src.exists() else {}
+    (args.dst / "provenance.json").write_text(json.dumps({
+        "kind": "converted", "sources": [str(args.src.resolve())], "interventions_only": args.interventions_only,
+        "policy_run": parent.get("policy_run"), "checkpoint": parent.get("checkpoint"),
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S")}, indent=1))
 
 
 def main() -> None:
@@ -170,6 +181,7 @@ def main() -> None:
     info["splits"] = {"train": f"0:{len(by_ep)}"}
     (args.dst / "meta/info.json").write_text(json.dumps(info, indent=4))
 
+    write_provenance(args)
     print(f"wrote {len(frames)} frames, {len(by_ep)} episodes -> {args.dst}")
 
 

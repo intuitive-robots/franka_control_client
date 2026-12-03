@@ -25,6 +25,7 @@ import argparse
 import json
 import logging
 import math
+import subprocess
 import time
 from pathlib import Path
 
@@ -190,6 +191,18 @@ def save(output: Path, name: str, policy, preprocessor, postprocessor, meta: dic
     log.info("saved %s", d)
 
 
+def write_run_manifest(args) -> None:
+    """run.json (labview, workspace tools/labview/SCHEMA.md), once per run."""
+    path = args.output / "run.json"
+    if path.exists():
+        return
+    rev = subprocess.run(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"], capture_output=True,
+                         text=True).stdout.strip()
+    path.write_text(json.dumps({"family": args.output.resolve().parent.name,
+                                "datasets": [str(d.resolve()) for d in args.dataset], "init_from": None,
+                                "git_rev": rev or None, "started": time.strftime("%Y-%m-%dT%H:%M:%S")}, indent=1))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dataset", type=Path, nargs="+", required=True)
@@ -219,6 +232,7 @@ def main() -> None:
     roots = [d.resolve() for d in args.dataset]
     root = roots[-1]
     args.output.mkdir(parents=True, exist_ok=True)
+    write_run_manifest(args)
 
     metas = [LeRobotDatasetMetadata(r.name, root=r) for r in roots]
     meta = metas[-1]

@@ -25,6 +25,7 @@ import argparse
 import json
 import logging
 import math
+import platform
 import subprocess
 import time
 from pathlib import Path
@@ -200,7 +201,8 @@ def write_run_manifest(args) -> None:
                          text=True).stdout.strip()
     path.write_text(json.dumps({"family": args.output.resolve().parent.name,
                                 "datasets": [str(d.resolve()) for d in args.dataset], "init_from": None,
-                                "git_rev": rev or None, "started": time.strftime("%Y-%m-%dT%H:%M:%S")}, indent=1))
+                                "git_rev": rev or None, "host": platform.node(),
+                                "started": time.strftime("%Y-%m-%dT%H:%M:%S")}, indent=1))
 
 
 def main() -> None:
@@ -218,7 +220,6 @@ def main() -> None:
     p.add_argument("--log-every", type=int, default=100)
     p.add_argument("--val-every", type=int, default=2_000)
     p.add_argument("--save-every", type=int, default=10_000)
-    p.add_argument("--wandb", type=str, default=None, help="wandb project (off if unset)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--force-history", type=int, default=0,
                    help="wrench samples given to ACT (observation.wrench, minus the episode's first); 0: not used")
@@ -320,11 +321,6 @@ def main() -> None:
         "val_episodes": val_eps,
         "args": {k: str(v) for k, v in vars(args).items()},
     }
-    run = None
-    if args.wandb:
-        import wandb
-
-        run = wandb.init(project=args.wandb, name=args.output.name, config=ckpt_meta, dir=str(args.output))
     metrics_f = (args.output / "metrics.jsonl").open("a")
 
     policy.train()
@@ -362,10 +358,8 @@ def main() -> None:
                 save(args.output, "best", policy, preprocessor, postprocessor, {**ckpt_meta, "step": step, **v})
         if rec:
             log.info(" ".join(f"{k}={v:.4g}" if isinstance(v, float) else f"{k}={v}" for k, v in rec.items()))
-            metrics_f.write(json.dumps(rec) + "\n")
+            metrics_f.write(json.dumps({**rec, "time": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
             metrics_f.flush()
-            if run:
-                run.log(rec, step=step)
         if step % args.save_every == 0 or step == args.steps:
             save(args.output, f"{step:06d}", policy, preprocessor, postprocessor, {**ckpt_meta, "step": step})
             save(args.output, "last", policy, preprocessor, postprocessor, {**ckpt_meta, "step": step})
